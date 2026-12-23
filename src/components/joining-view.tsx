@@ -1,0 +1,174 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { Download, Search, Send } from "lucide-react";
+import { toast } from "sonner";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Badge } from "@/components/ui/badge";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { apiClient, JoiningRecord, SessionUser } from "@/lib/client";
+import { JOINING_STATUSES, JOINING_STATUS_STYLES, TRANSFER_STATUS_STYLES } from "@/lib/constants";
+import type { NavState } from "@/components/app-shell";
+
+type CheckItem = { label: string; completed: boolean; required: boolean };
+
+export function JoiningView({ onNavigate }: { user: SessionUser; onNavigate: (nav: NavState) => void }) {
+  const [items, setItems] = useState<JoiningRecord[]>([]);
+  const [q, setQ] = useState("");
+  const [statusFilter, setStatusFilter] = useState("all");
+  const [deptFilter, setDeptFilter] = useState("all");
+  const [signedFilter, setSignedFilter] = useState("all");
+  const [dateFrom, setDateFrom] = useState("");
+  const [dateTo, setDateTo] = useState("");
+
+  async function load() {
+    setItems(await apiClient.listJoining());
+  }
+  useEffect(() => { load(); }, []);
+
+  const depts = [...new Set(items.map((j) => j.department).filter(Boolean))].sort();
+  const filtered = items.filter((j) => {
+    if (statusFilter === "in_progress" && ["Joined", "Did Not Join"].includes(j.status)) return false;
+    if (statusFilter !== "all" && statusFilter !== "in_progress" && j.status !== statusFilter) return false;
+    if (deptFilter !== "all" && j.department !== deptFilter) return false;
+    if (signedFilter === "yes" && !j.signedOfferReceived) return false;
+    if (signedFilter === "no" && j.signedOfferReceived) return false;
+    if (dateFrom && (!j.confirmedJoiningDate || j.confirmedJoiningDate < dateFrom)) return false;
+    if (dateTo && (!j.confirmedJoiningDate || j.confirmedJoiningDate > dateTo)) return false;
+    if (q.trim()) {
+      const needle = q.toLowerCase();
+      if (
+        !(j.candidate?.name || "").toLowerCase().includes(needle) &&
+        !j.offeredDesignation.toLowerCase().includes(needle) &&
+        !j.department.toLowerCase().includes(needle)
+      ) return false;
+    }
+    return true;
+  });
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight">Joining Formalities</h1>
+          <p className="text-sm text-muted-foreground">
+            Showing <span className="font-semibold text-foreground">{filtered.length}</span> of {items.length} joining records · Transfer to Employee Management or export Excel.
+          </p>
+        </div>
+        <a href="/api/integrations/ems/export?format=xls">
+          <Button variant="outline" size="sm"><Download className="mr-1.5 h-3.5 w-3.5" /> Export Joined (Excel)</Button>
+        </a>
+      </div>
+
+      <Card>
+        <CardContent className="flex flex-wrap items-center gap-2 p-3">
+          <div className="relative flex-1 min-w-[180px]">
+            <Search className="absolute left-3 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
+            <Input data-search="true" placeholder="Search candidate, designation… (/)" value={q} onChange={(e) => setQ(e.target.value)} className="h-8 pl-8 text-xs" />
+          </div>
+          <Select value={statusFilter} onValueChange={setStatusFilter}>
+            <SelectTrigger className="h-8 w-48 text-xs"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">All Statuses</SelectItem>
+              <SelectItem value="in_progress">Pending & In Progress</SelectItem>
+              {JOINING_STATUSES.map((s) => <SelectItem key={s} value={s}>{s}</SelectItem>)}
+            </SelectContent>
+          </Select>
+          <Select value={deptFilter} onValueChange={setDeptFilter}>
+            <SelectTrigger className="h-8 w-36 text-xs"><SelectValue placeholder="Department" /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">All Departments</SelectItem>
+              {depts.map((d) => <SelectItem key={d} value={d}>{d}</SelectItem>)}
+            </SelectContent>
+          </Select>
+          <Select value={signedFilter} onValueChange={setSignedFilter}>
+            <SelectTrigger className="h-8 w-36 text-xs"><SelectValue placeholder="Signed Offer" /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">Signed: Any</SelectItem>
+              <SelectItem value="yes">Signed: Received</SelectItem>
+              <SelectItem value="no">Signed: Pending</SelectItem>
+            </SelectContent>
+          </Select>
+          <Input type="date" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} className="h-8 w-36 text-xs" aria-label="Joining date from" />
+          <Input type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)} className="h-8 w-36 text-xs" aria-label="Joining date to" />
+          <Button variant="ghost" size="sm" className="h-8 text-xs" onClick={() => { setQ(""); setStatusFilter("all"); setDeptFilter("all"); setSignedFilter("all"); setDateFrom(""); setDateTo(""); }}>Reset</Button>
+        </CardContent>
+      </Card>
+
+      {filtered.length === 0 ? (
+        <Card><CardContent className="p-10 text-center text-sm text-muted-foreground">No joining records match the selected filters.</CardContent></Card>
+      ) : (
+        <div className="grid gap-4 lg:grid-cols-2">
+          {filtered.map((j) => {
+            let checklist: CheckItem[] = [];
+            try { checklist = JSON.parse(j.checklistJson || "[]"); } catch {}
+            const tr = j.application?.employeeTransfers?.[0];
+            return (
+              <Card key={j.id}>
+                <CardHeader className="pb-2">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div>
+                      <CardTitle className="text-sm">
+                        <button className="hover:text-primary hover:underline" onClick={() => onNavigate({ view: "candidate-detail", candidateId: j.candidateId })}>
+                          {j.candidate?.name}
+                        </button>
+                      </CardTitle>
+                      <CardDescription className="text-xs">
+                        {j.offeredDesignation} · {j.department} · {j.location} · Date: {j.confirmedJoiningDate || "TBD"}
+                      </CardDescription>
+                    </div>
+                    <Select
+                      value={j.status}
+                      onValueChange={async (status) => {
+                        await apiClient.updateJoining(j.id, { status });
+                        toast.success(`Joining status updated: ${status}`);
+                        load();
+                      }}
+                    >
+                      <SelectTrigger className={`h-7 w-48 text-[11px] ${JOINING_STATUS_STYLES[j.status] || ""}`}><SelectValue /></SelectTrigger>
+                      <SelectContent>{JOINING_STATUSES.map((s) => <SelectItem key={s} value={s} className="text-xs">{s}</SelectItem>)}</SelectContent>
+                    </Select>
+                  </div>
+                </CardHeader>
+                <CardContent className="space-y-3 text-xs">
+                  <div className="space-y-1.5 rounded-lg bg-muted/30 p-3">
+                    {checklist.map((item, idx) => (
+                      <label key={item.label} className="flex items-center gap-2 cursor-pointer">
+                        <Checkbox
+                          checked={item.completed}
+                          onCheckedChange={async (checked) => {
+                            const updated = checklist.map((c, i) => (i === idx ? { ...c, completed: Boolean(checked) } : c));
+                            await apiClient.updateJoining(j.id, { checklist: updated });
+                            load();
+                          }}
+                        />
+                        <span className={item.completed ? "line-through text-muted-foreground" : ""}>
+                          {item.label} {item.required && <span className="text-red-500">*</span>}
+                        </span>
+                      </label>
+                    ))}
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                    {tr ? (
+                      <Badge variant="outline" className={`text-[10px] ${TRANSFER_STATUS_STYLES[tr.status] || ""}`}>
+                        EMS: {tr.status} {tr.externalEmployeeId ? `(${tr.externalEmployeeId})` : ""}
+                      </Badge>
+                    ) : (
+                      <Badge variant="outline" className="text-[10px]">Ready for EMS Transfer / Export</Badge>
+                    )}
+                    <Button size="sm" variant="secondary" onClick={() => onNavigate({ view: "candidate-detail", candidateId: j.candidateId })}>
+                      <Send className="mr-1.5 h-3 w-3" /> Open Transfer Workflow
+                    </Button>
+                  </div>
+                </CardContent>
+              </Card>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}

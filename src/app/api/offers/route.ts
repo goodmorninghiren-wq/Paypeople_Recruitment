@@ -1,0 +1,136 @@
+import { db } from "@/lib/db";
+import { hasPermission } from "@/lib/rbac";
+import { renderTemplate, sendOrLogEmail } from "@/lib/email";
+import { auditLog, handle, json, readJson, recordActivity, requireAuth, requirePermission, str, ApiError } from "@/lib/api";
+import { invalidateOrgCache } from "@/lib/cache";
+import { emitWebhookEvent } from "@/lib/webhooks";
+
+export const GET = async (req: Request) =>
+  handle(async () => {
+    const user = await requireAuth(req);
+    const canSeeComp = hasPermission(user.role, "view_confidential");
+    const offers = await db.offer.findMany({
+      where: { organizationId: user.organizationId },
+      include: {
+        candidate: { select: { id: true, name: true, email: true, phone: true } },
+        job: { select: { id: true, title: true, department: true, location: true } },
+      },
+      orderBy: [{ createdAt: "desc" }, { version: "desc" }],
+    });
+    return json(
+      canSeeComp ? offers : offers.map((o) => ({ ...o, offeredCompensation: "Restricted" }))
+    );
+  });
+
+export const POST = async (req: Request) =>
+  handle(async () => {
+    const user = await requirePermission(req, "create");
+    const body = await readJson(req);
+    const applicationId = str(body.applicationId);
+    if (!applicationId) throw new ApiError(400, "Application is required");
+
+    const app = await db.application.findFirst({
+      where: { id: applicationId, organizationId: user.organizationId },
+      include: { candidate: true, job: true },
+    });
+    if (!app) throw new ApiError(404, "Application not found");
+
+    const prevCount = await db.offer.count({ where: { applicationId } });
+    const tplId = str(body.templateId) || null;
+    const tpl = tplId
+      ? await db.offerTemplate.findFirst({ where: { id: tplId, organizationId: user.organizationId } })
+      : await db.offerTemplate.findFirst({ where: { organizationId: user.organizationId, isDefault: true } });
+
+    const designation = str(body.designation).trim() || app.job.designation || app.job.title;
+    const offeredCompensation = str(body.offeredCompensation).trim() || "TBD";
+    const currency = str(body.currency).trim() || "INR";
+    const joiningDate = str(body.joiningDate).trim();
+    const reportingManager = str(body.reportingManager).trim() || app.job.hiringManager;
+    const employmentTerms = str(body.employmentTerms).trim() || tpl?.employmentTerms || "";
+
+    const letterContent = tpl
+      ? renderTemplate(tpl.bodyHtml, {
+          candidateName: app.candidate.name,
+          designation,
+          department: app.job.department || "General",
+          organizationName: user.organizationName,
+          currency,
+          offeredCompensation,
+          joiningDate: joiningDate || "To be confirmed",
+          location: app.job.location || "Hybrid",
+          reportingManager: reportingManager || "Hiring Manager",
+          employmentTerms,
+        })
+      : "";
+
+    if (prevCount > 0) {
+      await db.offer.updateMany({
+        where: { applicationId, status: { in: ["Draft", "Pending Approval", "Released"] } },
+        data: { status: "Revised" },
+      });
+    }
+
+    const offer = await db.offer.create({
+      data: {
+        organizationId: user.organizationId,
+        applicationId,
+        candidateId: app.candidateId,
+        jobId: app.jobId,
+        templateId: tpl?.id ?? null,
+        version: prevCount + 1,
+        designation,
+        offeredCompensation,
+        currency,
+        joiningDate,
+        reportingManager,
+        employmentTerms,
+        letterContent,
+        status: str(body.status) || "Draft",
+        expiresAt: str(body.expiresAt).trim(),
+        remarks: str(body.remarks).trim(),
+        createdById: user.id,
+      },
+      include: { candidate: true, job: true },
+    });
+
+    await recordActivity({
+      organizationId: user.organizationId,
+      candidateId: app.candidateId,
+      applicationId,
+      type: "offer",
+      title: `Offer v${offer.version} created`,
+      description: `Designation: ${designation} (${offer.status})`,
+      actorName: user.name,
+    });
+    await auditLog({
+      organizationId: user.organizationId,
+      userId: user.id,
+      userName: user.name,
+      action: "create_offer",
+      entityType: "offer",
+      entityId: offer.id,
+      details: { version: offer.version },
+    });
+
+    if (body.sendEmail && app.candidate.email) {
+      await sendOrLogEmail({
+        organizationId: user.organizationId,
+        candidateId: app.candidateId,
+        toEmail: app.candidate.email,
+        subject: `Offer of Employment — ${designation} at ${user.organizationName}`,
+        body: letterContent,
+        templateKey: "offer_letter",
+      });
+    }
+
+    void emitWebhookEvent({
+      organizationId: user.organizationId,
+      eventName: "offer.created",
+      resourceType: "offer",
+      resourceId: offer.id,
+      data: { applicationId, version: offer.version, status: offer.status },
+    });
+    invalidateOrgCache(user.organizationId, ["dashboard", "reports"]);
+    const canSeeComp = hasPermission(user.role, "view_confidential");
+    return json(canSeeComp ? offer : { ...offer, offeredCompensation: "Restricted" }, 201);
+  });

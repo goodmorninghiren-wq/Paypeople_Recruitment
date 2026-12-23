@@ -1,0 +1,251 @@
+import { db } from "@/lib/db";
+import { generateCandidateCredentials, hashTempPassword } from "@/lib/assessment-auth";
+import { sendOrLogEmail } from "@/lib/email";
+import { auditLog, handle, json, readJson, requireAuth, requirePermission, str, num, ApiError } from "@/lib/api";
+
+export const GET = async (req: Request) =>
+  handle(async () => {
+    const user = await requireAuth(req);
+    const items = await db.virtualInterviewAssignment.findMany({
+      where: { organizationId: user.organizationId },
+      include: {
+        template: { select: { id: true, name: true, department: true, durationMinutes: true, totalMarks: true } },
+        attempts: {
+          orderBy: { attemptNumber: "desc" },
+          take: 1,
+          select: { id: true, status: true, finalScore: true, percentage: true, passStatus: true, evaluationStatus: true, submissionRef: true },
+        },
+        _count: { select: { attempts: true, activityLogs: true } },
+      },
+      orderBy: { createdAt: "desc" },
+    });
+
+    const [candidates, jobs] = await Promise.all([
+      db.candidate.findMany({ where: { organizationId: user.organizationId }, select: { id: true, name: true, email: true, candidateCode: true } }),
+      db.job.findMany({ where: { organizationId: user.organizationId }, select: { id: true, title: true, jobCode: true } }),
+    ]);
+    const cMap = new Map(candidates.map((c) => [c.id, c]));
+    const jMap = new Map(jobs.map((j) => [j.id, j]));
+
+    return json(
+      items.map((a) => ({
+        id: a.id,
+        title: a.title,
+        candidateId: a.candidateId,
+        candidate: cMap.get(a.candidateId) ?? null,
+        jobId: a.jobId,
+        job: jMap.get(a.jobId) ?? null,
+        templateId: a.templateId,
+        template: a.template,
+        scheduledDate: a.scheduledDate,
+        availableFrom: a.availableFrom,
+        availableUntil: a.availableUntil,
+        timezone: a.timezone,
+        durationMinutes: a.durationMinutes,
+        totalMarks: a.totalMarks,
+        passingMarks: a.passingMarks,
+        maxAttempts: a.maxAttempts,
+        randomiseQuestions: a.randomiseQuestions,
+        enableCamera: a.enableCamera,
+        enableMicrophone: a.enableMicrophone,
+        allowNavigation: a.allowNavigation,
+        showRemainingTime: a.showRemainingTime,
+        strictWindowCap: a.strictWindowCap,
+        instructions: a.instructions,
+        status: a.status,
+        tempLoginId: a.tempLoginId,
+        credentialsExpiresAt: a.credentialsExpiresAt,
+        revokedAt: a.revokedAt,
+        latestAttempt: a.attempts[0] ?? null,
+        attemptCount: a._count.attempts,
+        activityCount: a._count.activityLogs,
+        createdAt: a.createdAt,
+      }))
+    );
+  });
+
+export const POST = async (req: Request) =>
+  handle(async () => {
+    const user = await requirePermission(req, "create");
+    const body = await readJson(req);
+    const candidateIds: string[] = Array.isArray(body.candidateIds)
+      ? body.candidateIds.map(String).filter(Boolean)
+      : str(body.candidateId)
+      ? [str(body.candidateId)]
+      : [];
+    const jobId = str(body.jobId);
+    const templateId = str(body.templateId);
+
+    if (candidateIds.length === 0 || !jobId || !templateId) {
+      throw new ApiError(400, "Candidate(s), job position, and interview template are required");
+    }
+
+    const [job, tpl] = await Promise.all([
+      db.job.findFirst({ where: { id: jobId, organizationId: user.organizationId } }),
+      db.assessmentTemplate.findFirst({ where: { id: templateId, organizationId: user.organizationId } }),
+    ]);
+    if (!job || !tpl) throw new ApiError(404, "Job or template not found");
+
+    const availableFrom = new Date(str(body.availableFrom) || Date.now());
+    const availableUntil = new Date(str(body.availableUntil) || Date.now() + 24 * 60 * 60 * 1000);
+    if (isNaN(availableFrom.getTime()) || isNaN(availableUntil.getTime()) || availableUntil <= availableFrom) {
+      throw new ApiError(400, "Available Until must be after Available From");
+    }
+
+    const origin = new URL(req.url).origin;
+    let seq = await db.virtualInterviewAssignment.count({ where: { organizationId: user.organizationId } });
+    const created: {
+      id: string;
+      candidateName: string;
+      candidateEmail: string;
+      accessUrl: string;
+      tempLoginId: string;
+      tempPassword: string;
+      emailStatus?: string;
+    }[] = [];
+
+    for (const cid of candidateIds) {
+      const cand = await db.candidate.findFirst({ where: { id: cid, organizationId: user.organizationId } });
+      if (!cand) continue;
+      seq++;
+      const creds = generateCandidateCredentials(seq + Math.floor(Math.random() * 50) + 100);
+      const tempPasswordHash = await hashTempPassword(creds.tempPassword);
+      const title = str(body.title).trim() || `${tpl.name} — ${job.title}`;
+
+      const assignment = await db.virtualInterviewAssignment.create({
+        data: {
+          organizationId: user.organizationId,
+          title,
+          candidateId: cand.id,
+          jobId: job.id,
+          templateId: tpl.id,
+          scheduledDate: str(body.scheduledDate) || availableFrom.toISOString().slice(0, 10),
+          availableFrom,
+          availableUntil,
+          timezone: str(body.timezone) || "Asia/Kolkata",
+          durationMinutes: Math.max(5, num(body.durationMinutes, tpl.durationMinutes)),
+          totalMarks: tpl.totalMarks,
+          passingMarks: body.passingMarks !== undefined && body.passingMarks !== "" ? num(body.passingMarks, 0) : tpl.passingMarks,
+          maxAttempts: Math.max(1, num(body.maxAttempts, 1)),
+          randomiseQuestions: typeof body.randomiseQuestions === "boolean" ? body.randomiseQuestions : tpl.randomiseQuestions,
+          enableCamera: body.enableCamera !== false,
+          enableMicrophone: body.enableMicrophone !== false,
+          allowNavigation: typeof body.allowNavigation === "boolean" ? body.allowNavigation : tpl.allowNavigation,
+          showRemainingTime: body.showRemainingTime !== false,
+          strictWindowCap: body.strictWindowCap !== false,
+          instructions: str(body.instructions).trim() || tpl.instructions,
+          status: availableFrom <= new Date() ? "Active" : "Upcoming",
+          accessTokenHash: creds.accessTokenHash,
+          tempLoginId: creds.tempLoginId,
+          tempPasswordHash,
+          credentialsExpiresAt: availableUntil,
+          createdByName: user.name,
+        },
+      });
+
+      const accessUrl = `${origin}/assessment/access/${creds.accessToken}`;
+      let emailStatus: string | undefined;
+
+      if (body.sendEmail && cand.email) {
+        const res = await sendOrLogEmail({
+          organizationId: user.organizationId,
+          candidateId: cand.id,
+          toEmail: cand.email,
+          subject: `Virtual Interview Assessment — ${title}`,
+          body: `Hi ${cand.name},\n\nYou have been invited to complete your virtual interview assessment for ${job.title}.\n\nInterview Link: ${accessUrl}\nTemporary ID: ${creds.tempLoginId}\nTemporary Password: ${creds.tempPassword}\nAvailable Window: ${availableFrom.toLocaleString()} to ${availableUntil.toLocaleString()} (${str(body.timezone) || "Asia/Kolkata"})\nDuration: ${assignment.durationMinutes} minutes\n\nNote: Do not share these credentials. The link expires after the window above.\n\nRegards,\n${user.organizationName}`,
+          templateKey: "virtual_interview_invite",
+        });
+        emailStatus = res.status;
+      }
+
+      created.push({
+        id: assignment.id,
+        candidateName: cand.name,
+        candidateEmail: cand.email,
+        accessUrl,
+        tempLoginId: creds.tempLoginId,
+        tempPassword: creds.tempPassword,
+        emailStatus,
+      });
+
+      await auditLog({
+        organizationId: user.organizationId,
+        userId: user.id,
+        userName: user.name,
+        action: "assign_virtual_interview",
+        entityType: "virtual_interview",
+        entityId: assignment.id,
+        details: { candidateId: cand.id, tempLoginId: creds.tempLoginId, templateId: tpl.id },
+      });
+    }
+
+    // Plain temp password & URL returned ONLY ONCE upon creation
+    return json({ created }, 201);
+  });
+
+export const PUT = async (req: Request) =>
+  handle(async () => {
+    const user = await requirePermission(req, "edit");
+    const body = await readJson(req);
+    const id = str(body.id);
+    const action = str(body.action);
+    const existing = await db.virtualInterviewAssignment.findFirst({ where: { id, organizationId: user.organizationId } });
+    if (!existing) throw new ApiError(404, "Assignment not found");
+
+    if (action === "cancel") {
+      await db.virtualInterviewAssignment.update({ where: { id }, data: { status: "Cancelled", revokedAt: new Date() } });
+      await auditLog({ organizationId: user.organizationId, userId: user.id, userName: user.name, action: "cancel_virtual_interview", entityType: "virtual_interview", entityId: id });
+      return json({ ok: true, status: "Cancelled" });
+    }
+
+    if (action === "revoke") {
+      await db.virtualInterviewAssignment.update({ where: { id }, data: { revokedAt: new Date() } });
+      return json({ ok: true, message: "Credentials revoked" });
+    }
+
+    if (action === "regenerate") {
+      const origin = new URL(req.url).origin;
+      const creds = generateCandidateCredentials(Math.floor(100000 + Math.random() * 899999));
+      const hash = await hashTempPassword(creds.tempPassword);
+      await db.virtualInterviewAssignment.update({
+        where: { id },
+        data: {
+          accessTokenHash: creds.accessTokenHash,
+          tempLoginId: creds.tempLoginId,
+          tempPasswordHash: hash,
+          revokedAt: null,
+          status: existing.status === "Cancelled" ? "Upcoming" : existing.status,
+        },
+      });
+      await auditLog({ organizationId: user.organizationId, userId: user.id, userName: user.name, action: "regenerate_interview_credentials", entityType: "virtual_interview", entityId: id });
+      return json({
+        ok: true,
+        accessUrl: `${origin}/assessment/access/${creds.accessToken}`,
+        tempLoginId: creds.tempLoginId,
+        tempPassword: creds.tempPassword,
+      });
+    }
+
+    if (action === "extend") {
+      const extraMins = Math.max(5, num(body.extraMinutes, 30));
+      const nextUntil = new Date(existing.availableUntil.getTime() + extraMins * 60_000);
+      await db.virtualInterviewAssignment.update({
+        where: { id },
+        data: { availableUntil: nextUntil, credentialsExpiresAt: nextUntil, status: "Active" },
+      });
+      // Also extend any active in-progress attempt deadline
+      const activeAttempt = await db.assessmentAttempt.findFirst({ where: { assignmentId: id, status: "In Progress" } });
+      if (activeAttempt) {
+        await db.assessmentAttempt.update({
+          where: { id: activeAttempt.id },
+          data: { deadlineAt: new Date(activeAttempt.deadlineAt.getTime() + extraMins * 60_000) },
+        });
+        await db.assessmentActivityLog.create({
+          data: { attemptId: activeAttempt.id, assignmentId: id, eventType: "deadline_extended", detail: `Extended by ${extraMins} minutes by ${user.name}` },
+        });
+      }
+      return json({ ok: true, availableUntil: nextUntil });
+    }
+
+    throw new ApiError(400, "Unknown action");
+  });

@@ -1,0 +1,955 @@
+// OpenRecruitOS SaaS — Standalone Multi-Tenant Recruitment Management Schema
+// STRICT SCOPE: Candidate lifecycle from application -> selection -> offer -> joining -> EMS API transfer.
+// Zero attendance, leave, overtime, WFH, probation, exit, payroll, payslip, asset, or employee performance tables.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model Organization {
+  id                String   @id @default(cuid())
+  name              String
+  slug              String   @unique
+  logoUrl           String   @default("")
+  primaryColor      String   @default("#06a2f5")
+  website           String   @default("")
+  industry          String   @default("")
+  timezone          String   @default("Asia/Kolkata")
+  description       String   @default("")
+  dataRetentionDays Int      @default(730)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  users                User[]
+  pipelineStages       PipelineStage[]
+  jobs                 Job[]
+  candidates           Candidate[]
+  applications         Application[]
+  candidateActivities  CandidateActivity[]
+  interviews           Interview[]
+  interviewFeedbacks   InterviewFeedback[]
+  feedbackTemplates    FeedbackTemplate[]
+  offerTemplates       OfferTemplate[]
+  offers               Offer[]
+  joiningRecords       JoiningRecord[]
+  joiningChecklist     JoiningChecklistItem[]
+  documentCategories   DocumentCategory[]
+  candidateDocuments   CandidateDocument[]
+  integrations         IntegrationConfig[]
+  employeeTransfers    EmployeeTransfer[]
+  emailTemplates       EmailTemplate[]
+  emailLogs            EmailLog[]
+  notifications        Notification[]
+  notificationSettings NotificationSetting[]
+  resumeParseJobs      ResumeParseJob[]
+  auditLogs            AuditLog[]
+  apiKeys              ApiKey[]
+  webhookEndpoints     WebhookEndpoint[]
+  webhookDeliveries    WebhookDelivery[]
+  integrationLogs      IntegrationLog[]
+  aiUsageLogs          AiUsageLog[]
+  assessmentTemplates  AssessmentTemplate[]
+  virtualAssignments   VirtualInterviewAssignment[]
+  assessmentAttempts   AssessmentAttempt[]
+}
+
+model User {
+  id             String       @id @default(cuid())
+  organizationId String
+  name           String
+  email          String       @unique
+  password       String
+  role           String       @default("RECRUITER") // SUPER_ADMIN | ORG_ADMIN | HR_ADMIN | RECRUITMENT_MANAGER | RECRUITER | INTERVIEWER
+  department     String       @default("")
+  isActive       Boolean      @default(true)
+  lastLoginAt    DateTime?
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  organization        Organization        @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  assignedJobs        Job[]               @relation("JobRecruiter")
+  assignedCandidates  Candidate[]         @relation("CandidateRecruiter")
+  assignedInterviews  Interview[]         @relation("InterviewInterviewer")
+  submittedFeedbacks  InterviewFeedback[]
+  notifications       Notification[]
+  auditLogs           AuditLog[]
+
+  @@index([organizationId])
+  @@index([organizationId, role])
+}
+
+model PipelineStage {
+  id             String   @id @default(cuid())
+  organizationId String
+  name           String
+  key            String
+  order          Int
+  color          String   @default("slate")
+  isTerminal     Boolean  @default(false)
+  requiredFields String   @default("[]") // JSON array of field names
+  allowedRoles   String   @default("[]") // JSON array of role keys (empty = all with edit perm)
+  reminderDays   Int      @default(3)
+  createdAt      DateTime @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, key])
+  @@index([organizationId, order])
+}
+
+model Job {
+  id                  String   @id @default(cuid())
+  organizationId      String
+  jobCode             String   @default("")
+  title               String
+  department          String   @default("")
+  designation         String   @default("")
+  vacancies           Int      @default(1)
+  employmentType      String   @default("Full-time") // Full-time | Part-time | Contract | Internship
+  location            String   @default("")
+  workMode            String   @default("Hybrid") // Onsite | Hybrid | Remote
+  qualification       String   @default("")
+  experience          String   @default("")
+  skills              String   @default("") // comma-separated
+  description         String
+  salary              String   @default("") // display range
+  hiringManager       String   @default("")
+  assignedRecruiterId String?
+  openingDate         String   @default("")
+  closingDate         String   @default("")
+  priority            String   @default("Medium") // Low | Medium | High | Urgent
+  approvalStatus      String   @default("Approved") // Pending | Approved | Rejected
+  status              String   @default("Open") // Draft | Pending Approval | Open | On Hold | Closed | Cancelled
+  recruitmentCost     Float    @default(0)
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  organization      Organization  @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  assignedRecruiter User?         @relation("JobRecruiter", fields: [assignedRecruiterId], references: [id], onDelete: SetNull)
+  applications      Application[]
+  offers            Offer[]
+  joiningRecords    JoiningRecord[]
+
+  @@index([organizationId])
+  @@index([organizationId, status])
+  @@index([organizationId, department])
+}
+
+model Candidate {
+  id                  String    @id @default(cuid())
+  organizationId      String
+  candidateCode       String    @default("")
+  name                String
+  email               String    @default("")
+  phone               String    @default("")
+  altPhone            String    @default("")
+  location            String    @default("")
+  currentOrg          String    @default("")
+  currentDesignation  String    @default("")
+  totalExperience     String    @default("")
+  relevantExperience  String    @default("")
+  experience          String    @default("") // legacy alias kept synced with totalExperience
+  salary              String    @default("") // current salary
+  expectedSalary      String    @default("")
+  noticePeriod        String    @default("")
+  education           String    @default("") // highest qualification
+  university          String    @default("")
+  graduationYear      String    @default("")
+  skills              String    @default("")
+  certifications      String    @default("")
+  linkedinUrl         String    @default("")
+  portfolioUrl        String    @default("")
+  dateOfBirth         String    @default("")
+  address             String    @default("")
+  resume              String    @default("")
+  resumeName          String    @default("")
+  resumeParseStatus   String    @default("None") // None | Pending | Processing | Completed | Failed
+  resumeParsedJson    String    @default("")
+  source              String    @default("Manual") // LinkedIn | Naukri | Career Portal | Referral | Email | Agency | Import | Manual
+  assignedRecruiterId String?
+  notes               String    @default("")
+  tags                String    @default("")
+  privacyConsent      Boolean   @default(true)
+  consentAt           DateTime?
+  appliedAt           DateTime  @default(now())
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  organization      Organization        @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  assignedRecruiter User?               @relation("CandidateRecruiter", fields: [assignedRecruiterId], references: [id], onDelete: SetNull)
+  applications      Application[]
+  activities        CandidateActivity[]
+  documents         CandidateDocument[]
+  offers            Offer[]
+  joiningRecords    JoiningRecord[]
+  employeeTransfers EmployeeTransfer[]
+  emailLogs         EmailLog[]
+
+  @@index([organizationId])
+  @@index([organizationId, email])
+  @@index([organizationId, source])
+  @@index([organizationId, phone])
+}
+
+model Application {
+  id               String   @id @default(cuid())
+  organizationId   String
+  candidateId      String
+  jobId            String
+  stage            String   @default("Application Received")
+  status           String   @default("Active") // Active | Selected | Offer Released | Offer Accepted | Joined | Rejected | On Hold | Withdrawn
+  source           String   @default("Manual")
+  recruiterRemarks String   @default("")
+  internalNotes    String   @default("")
+  appliedAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  organization      Organization         @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  candidate         Candidate            @relation(fields: [candidateId], references: [id], onDelete: Cascade)
+  job               Job                  @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  history           ApplicationHistory[]
+  interviews        Interview[]
+  offers            Offer[]
+  joiningRecord     JoiningRecord?
+  employeeTransfers EmployeeTransfer[]
+
+  @@unique([candidateId, jobId])
+  @@index([organizationId])
+  @@index([organizationId, stage])
+  @@index([organizationId, status])
+  @@index([jobId])
+}
+
+model ApplicationHistory {
+  id            String   @id @default(cuid())
+  applicationId String
+  previousStage String
+  newStage      String
+  changedById   String?
+  changedByName String   @default("")
+  remark        String   @default("")
+  changedAt     DateTime @default(now())
+
+  application Application @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+
+  @@index([applicationId])
+}
+
+model CandidateActivity {
+  id             String   @id @default(cuid())
+  organizationId String
+  candidateId    String
+  applicationId  String?
+  type           String   // stage_change | interview | feedback | offer | joining | document | email | transfer | note | created | merged
+  title          String
+  description    String   @default("")
+  actorName      String   @default("System")
+  createdAt      DateTime @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  candidate    Candidate    @relation(fields: [candidateId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, candidateId])
+  @@index([createdAt])
+}
+
+model Interview {
+  id                   String   @id @default(cuid())
+  organizationId       String
+  applicationId        String
+  roundName            String   @default("Technical Round")
+  interviewType        String   @default("Technical") // HR | Technical | Managerial | Final | Practical Assessment
+  interviewerId        String?
+  interviewer          String   // display name
+  interviewerEmail     String   @default("")
+  date                 String   // yyyy-MM-dd
+  time                 String   // HH:mm
+  durationMinutes      Int      @default(45)
+  location             String   @default("")
+  meetingLink          String   @default("")
+  instructions         String   @default("")
+  status               String   @default("Scheduled") // Scheduled | Rescheduled | Completed | Cancelled
+  feedback             String   @default("") // quick summary remark
+  googleEventId        String   @default("")
+  googleCalendarSynced Boolean  @default(false)
+  calendarSyncError    String   @default("")
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+
+  organization Organization        @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  application  Application         @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  interviewerUser User?            @relation("InterviewInterviewer", fields: [interviewerId], references: [id], onDelete: SetNull)
+  feedbacks    InterviewFeedback[]
+
+  @@index([organizationId])
+  @@index([organizationId, date])
+  @@index([applicationId])
+  @@index([interviewerId])
+}
+
+model InterviewFeedback {
+  id                  String   @id @default(cuid())
+  organizationId      String
+  interviewId         String
+  interviewerId       String?
+  interviewerName     String
+  technicalScore      Int      @default(0) // 1-5
+  communicationScore  Int      @default(0) // 1-5
+  problemSolvingScore Int      @default(0) // 1-5
+  experienceScore     Int      @default(0) // 1-5
+  skillsScore         Int      @default(0) // 1-5
+  overallRating       Float    @default(0)
+  strengths           String   @default("")
+  weaknesses          String   @default("")
+  comments            String   @default("")
+  recommendation      String   @default("Recommended") // Strongly Recommended | Recommended | Hold | Not Recommended
+  customResponses     String   @default("{}")
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  organization    Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  interview       Interview    @relation(fields: [interviewId], references: [id], onDelete: Cascade)
+  interviewerUser User?        @relation(fields: [interviewerId], references: [id], onDelete: SetNull)
+
+  @@index([organizationId])
+  @@index([interviewId])
+}
+
+model FeedbackTemplate {
+  id             String   @id @default(cuid())
+  organizationId String
+  interviewType  String   // HR | Technical | Managerial | Final | Practical Assessment
+  name           String
+  fieldsJson     String   @default("[]") // JSON array of custom prompt definitions
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId])
+}
+
+model OfferTemplate {
+  id              String   @id @default(cuid())
+  organizationId  String
+  name            String
+  designation     String   @default("")
+  bodyHtml        String
+  employmentTerms String   @default("")
+  isDefault       Boolean  @default(false)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  offers       Offer[]
+
+  @@index([organizationId])
+}
+
+model Offer {
+  id                  String    @id @default(cuid())
+  organizationId      String
+  applicationId       String
+  candidateId         String
+  jobId               String
+  templateId          String?
+  version             Int       @default(1)
+  designation         String
+  offeredCompensation String    // confidential: gated by view_confidential
+  currency            String    @default("INR")
+  joiningDate         String    @default("")
+  reportingManager    String    @default("")
+  employmentTerms     String    @default("")
+  letterContent       String    @default("")
+  status              String    @default("Draft") // Draft | Pending Approval | Released | Accepted | Rejected | Expired | Revised
+  approvedBy          String    @default("")
+  releasedAt          DateTime?
+  respondedAt         DateTime?
+  expiresAt           String    @default("")
+  remarks             String    @default("")
+  createdById         String?
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  organization Organization   @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  application  Application    @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  candidate    Candidate      @relation(fields: [candidateId], references: [id], onDelete: Cascade)
+  job          Job            @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  template     OfferTemplate? @relation(fields: [templateId], references: [id], onDelete: SetNull)
+
+  @@index([organizationId])
+  @@index([organizationId, status])
+  @@index([applicationId])
+}
+
+model JoiningRecord {
+  id                   String   @id @default(cuid())
+  organizationId       String
+  applicationId        String   @unique
+  candidateId          String
+  jobId                String
+  confirmedJoiningDate String   @default("")
+  offeredDesignation   String   @default("")
+  department           String   @default("")
+  location             String   @default("")
+  reportingManager     String   @default("")
+  signedOfferReceived  Boolean  @default(false)
+  checklistJson        String   @default("[]") // [{label, completed, required}]
+  recruiterRemarks     String   @default("")
+  hrRemarks            String   @default("")
+  status               String   @default("Joining Pending") // Joining Pending | Joining Documents Pending | Documents Under Verification | Joining Confirmed | Joined | Joining Deferred | Did Not Join
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  application  Application  @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  candidate    Candidate    @relation(fields: [candidateId], references: [id], onDelete: Cascade)
+  job          Job          @relation(fields: [jobId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId])
+  @@index([organizationId, status])
+}
+
+model JoiningChecklistItem {
+  id             String   @id @default(cuid())
+  organizationId String
+  label          String
+  description    String   @default("")
+  isMandatory    Boolean  @default(true)
+  order          Int      @default(0)
+  createdAt      DateTime @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, order])
+}
+
+model DocumentCategory {
+  id             String   @id @default(cuid())
+  organizationId String
+  name           String
+  description    String   @default("")
+  isMandatory    Boolean  @default(false)
+  order          Int      @default(0)
+  createdAt      DateTime @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, order])
+}
+
+model CandidateDocument {
+  id                 String    @id @default(cuid())
+  organizationId     String
+  candidateId        String
+  category           String    // Resume | Educational Certificates | Experience Certificates | Identity Documents | Candidate Photograph | Offer Letter | Signed Offer Acceptance | Joining Documents | Other Recruitment Documents
+  fileName           String
+  storageKey         String
+  mimeType           String    @default("")
+  fileSize           Int       @default(0)
+  verificationStatus String    @default("Pending") // Pending | Verified | Rejected
+  verifiedByName     String    @default("")
+  verifiedAt         DateTime?
+  remarks            String    @default("")
+  version            Int       @default(1)
+  uploadedByName     String    @default("")
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  candidate    Candidate    @relation(fields: [candidateId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId])
+  @@index([candidateId])
+  @@index([organizationId, category])
+}
+
+model IntegrationConfig {
+  id               String    @id @default(cuid())
+  organizationId   String
+  provider         String    // employee_management | google_calendar | gmail | linkedin | naukri | whatsapp
+  enabled          Boolean   @default(false)
+  baseUrl          String    @default("")
+  authMethod       String    @default("bearer") // bearer | api_key | basic | oauth2
+  encryptedSecret  String    @default("") // AES-256-GCM encrypted API token / OAuth tokens
+  clientId         String    @default("")
+  redirectUri      String    @default("")
+  settingsJson     String    @default("{}") // field mapping, transfer flags, header name, etc.
+  connectionStatus String    @default("Not Connected") // Not Connected | Connected | Error | Disconnected
+  lastSyncAt       DateTime?
+  lastError        String    @default("")
+  updatedAt        DateTime  @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, provider])
+  @@index([organizationId])
+}
+
+model EmployeeTransfer {
+  id                 String    @id @default(cuid())
+  organizationId     String
+  candidateId        String
+  applicationId      String
+  status             String    @default("Pending Transfer") // Not Connected | Pending Transfer | Transfer In Progress | Successfully Transferred | Transfer Failed | Transfer Requires Attention
+  idempotencyKey     String    @unique
+  externalEmployeeId String    @default("")
+  payloadJson        String    @default("{}")
+  selectedDocIdsJson String    @default("[]")
+  responseJson       String    @default("")
+  errorMessage       String    @default("")
+  attempts           Int       @default(0)
+  transferredById    String?
+  transferredByName  String    @default("")
+  transferredAt      DateTime?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  candidate    Candidate    @relation(fields: [candidateId], references: [id], onDelete: Cascade)
+  application  Application  @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId])
+  @@index([candidateId])
+  @@index([applicationId])
+  @@index([status])
+}
+
+model EmailTemplate {
+  id             String   @id @default(cuid())
+  organizationId String
+  key            String
+  name           String
+  subject        String
+  body           String
+  eventTrigger   String   @default("")
+  isActive       Boolean  @default(true)
+  updatedAt      DateTime @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, key])
+  @@index([organizationId])
+}
+
+model EmailLog {
+  id             String    @id @default(cuid())
+  organizationId String
+  candidateId    String?
+  toEmail        String
+  subject        String
+  body           String
+  templateKey    String    @default("")
+  status         String    @default("Queued") // Queued | Sent | Failed | Simulated
+  provider       String    @default("gmail")
+  errorMessage   String    @default("")
+  sentAt         DateTime?
+  createdAt      DateTime  @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  candidate    Candidate?   @relation(fields: [candidateId], references: [id], onDelete: SetNull)
+
+  @@index([organizationId])
+  @@index([candidateId])
+}
+
+model Notification {
+  id             String   @id @default(cuid())
+  organizationId String
+  userId         String?
+  eventType      String
+  title          String
+  message        String
+  linkView       String   @default("")
+  linkId         String   @default("")
+  isRead         Boolean  @default(false)
+  createdAt      DateTime @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user         User?        @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, isRead])
+  @@index([userId])
+}
+
+model NotificationSetting {
+  id              String   @id @default(cuid())
+  organizationId  String
+  eventType       String
+  inAppEnabled    Boolean  @default(true)
+  emailEnabled    Boolean  @default(true)
+  whatsappEnabled Boolean  @default(false)
+  reminderHours   Int      @default(24)
+  updatedAt       DateTime @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, eventType])
+  @@index([organizationId])
+}
+
+model ResumeParseJob {
+  id             String   @id @default(cuid())
+  organizationId String
+  fileName       String
+  storageKey     String
+  fileSize       Int      @default(0)
+  status         String   @default("Pending") // Pending | Processing | Completed | Failed
+  extractedJson  String   @default("{}")
+  errorMessage   String   @default("")
+  candidateId    String?
+  uploadedByName String   @default("")
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, status])
+}
+
+model AuditLog {
+  id             String   @id @default(cuid())
+  organizationId String
+  userId         String?
+  userName       String   @default("System")
+  action         String
+  entityType     String
+  entityId       String   @default("")
+  detailsJson    String   @default("{}")
+  createdAt      DateTime @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user         User?        @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([organizationId, createdAt])
+  @@index([entityType, entityId])
+}
+
+// ---------------- API-First Platform, Webhooks, Logs & AI Usage ----------------
+
+model ApiKey {
+  id             String    @id @default(cuid())
+  organizationId String
+  name           String
+  description    String    @default("")
+  keyPrefix      String    // e.g. rk_live_abc123
+  keyHash        String    @unique // SHA-256 hex hash of complete secret key
+  connectedApp   String    @default("Custom Integration") // Employee Management | Payroll System | n8n Automation | Claude AI | External Application | Custom Integration
+  scopesJson     String    @default("[]") // least-privilege scopes array
+  allowedIps     String    @default("") // comma-separated optional IP allowlist
+  status         String    @default("Active") // Active | Revoked | Expired
+  expiresAt      DateTime?
+  lastUsedAt     DateTime?
+  createdById    String?
+  createdByName  String    @default("System")
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, status])
+  @@index([keyPrefix])
+}
+
+model WebhookEndpoint {
+  id              String   @id @default(cuid())
+  organizationId  String
+  name            String
+  description     String   @default("")
+  url             String
+  eventsJson      String   @default("[]") // JSON array of event names
+  authMethod      String   @default("hmac") // hmac | bearer | none
+  encryptedSecret String   @default("") // AES-256-GCM signing secret
+  isActive        Boolean  @default(true)
+  maxRetries      Int      @default(3)
+  timeoutMs       Int      @default(8000)
+  createdByName   String   @default("System")
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  organization Organization      @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  deliveries   WebhookDelivery[]
+
+  @@index([organizationId, isActive])
+}
+
+model WebhookDelivery {
+  id             String    @id @default(cuid())
+  organizationId String
+  endpointId     String
+  eventId        String
+  eventName      String
+  resourceType   String
+  resourceId     String    @default("")
+  payloadJson    String
+  status         String    @default("Pending") // Pending | Delivered | Failed | Dead Letter
+  httpStatus     Int?
+  responseBody   String    @default("")
+  errorMessage   String    @default("")
+  attempts       Int       @default(0)
+  nextRetryAt    DateTime?
+  deliveredAt    DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  organization Organization    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  endpoint     WebhookEndpoint @relation(fields: [endpointId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, createdAt])
+  @@index([endpointId, status])
+  @@index([eventName])
+}
+
+model IntegrationLog {
+  id             String   @id @default(cuid())
+  organizationId String
+  channel        String   // api_v1 | webhook | claude | n8n | ems
+  direction      String   @default("inbound") // inbound | outbound
+  method         String   @default("")
+  path           String   @default("")
+  statusCode     Int      @default(200)
+  durationMs     Int      @default(0)
+  callingApp     String   @default("")
+  apiKeyId       String   @default("")
+  summary        String   @default("")
+  errorMessage   String   @default("")
+  createdAt      DateTime @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, createdAt])
+  @@index([channel, statusCode])
+}
+
+model AiUsageLog {
+  id             String   @id @default(cuid())
+  organizationId String
+  userId         String?
+  userName       String   @default("System")
+  taskType       String
+  model          String
+  inputTokens    Int      @default(0)
+  outputTokens   Int      @default(0)
+  durationMs     Int      @default(0)
+  status         String   @default("Success") // Success | Error
+  errorMessage   String   @default("")
+  createdAt      DateTime @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, createdAt])
+}
+
+// ---------------- Virtual Interview & Assessment System ----------------
+
+model AssessmentTemplate {
+  id                     String   @id @default(cuid())
+  organizationId         String
+  name                   String
+  description            String   @default("")
+  jobId                  String?
+  department             String   @default("")
+  instructions           String   @default("")
+  totalMarks             Float    @default(0)
+  passingMarks           Float?
+  durationMinutes        Int      @default(45)
+  randomiseQuestions     Boolean  @default(false)
+  allowNavigation        Boolean  @default(true)
+  negativeMarkingEnabled Boolean  @default(false)
+  negativeMarkValue      Float    @default(0.25)
+  resultVisibility       String   @default("after_evaluation") // immediate_marks | percentage_only | confirmation_only | after_evaluation | hidden
+  showFeedbackAfterSubmit Boolean @default(false)
+  status                 String   @default("Active") // Draft | Active | Archived
+  version                Int      @default(1)
+  createdByName          String   @default("System")
+  createdAt              DateTime @default(now())
+  updatedAt              DateTime @updatedAt
+
+  organization Organization                 @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  sections     AssessmentSection[]
+  questions    AssessmentQuestion[]
+  assignments  VirtualInterviewAssignment[]
+
+  @@index([organizationId, status])
+}
+
+model AssessmentSection {
+  id          String @id @default(cuid())
+  templateId  String
+  title       String
+  description String @default("")
+  order       Int    @default(0)
+
+  template  AssessmentTemplate   @relation(fields: [templateId], references: [id], onDelete: Cascade)
+  questions AssessmentQuestion[]
+
+  @@index([templateId, order])
+}
+
+model AssessmentQuestion {
+  id                String   @id @default(cuid())
+  templateId        String
+  sectionId         String?
+  type              String   @default("mcq_single") // mcq_single | mcq_multi | descriptive | dropdown
+  prompt            String
+  topic             String   @default("General")
+  optionsJson       String   @default("[]") // string[] for MCQ/dropdown
+  correctAnswerJson String   @default("[]") // string[] — NEVER exposed to candidate before allowed
+  explanation       String   @default("")
+  marks             Float    @default(1)
+  negativeMarks     Float    @default(0)
+  partialMarking    Boolean  @default(false)
+  minChars          Int      @default(0)
+  maxChars          Int      @default(5000)
+  maxWords          Int      @default(500)
+  order             Int      @default(0)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  template AssessmentTemplate @relation(fields: [templateId], references: [id], onDelete: Cascade)
+  section  AssessmentSection? @relation(fields: [sectionId], references: [id], onDelete: SetNull)
+
+  @@index([templateId, order])
+}
+
+model VirtualInterviewAssignment {
+  id                   String    @id @default(cuid())
+  organizationId       String
+  title                String
+  candidateId          String
+  jobId                String
+  templateId           String
+  scheduledDate        String    // yyyy-MM-dd
+  availableFrom        DateTime
+  availableUntil       DateTime
+  timezone             String    @default("Asia/Kolkata")
+  durationMinutes      Int       @default(45)
+  totalMarks           Float     @default(0)
+  passingMarks         Float?
+  maxAttempts          Int       @default(1)
+  randomiseQuestions   Boolean   @default(false)
+  enableCamera         Boolean   @default(true)
+  enableMicrophone     Boolean   @default(true)
+  allowNavigation      Boolean   @default(true)
+  showRemainingTime    Boolean   @default(true)
+  strictWindowCap      Boolean   @default(true)
+  instructions         String    @default("")
+  status               String    @default("Upcoming") // Upcoming | Active | Completed | Expired | Cancelled
+  accessTokenHash      String    @unique
+  tempLoginId          String    @unique // e.g. INT-2026-000101
+  tempPasswordHash     String    // bcrypt hash — NEVER stored plaintext
+  credentialsExpiresAt DateTime
+  revokedAt            DateTime?
+  createdByName        String    @default("System")
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  organization Organization          @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  template     AssessmentTemplate    @relation(fields: [templateId], references: [id], onDelete: Restrict)
+  attempts     AssessmentAttempt[]
+  activityLogs AssessmentActivityLog[]
+
+  @@index([organizationId, status])
+  @@index([candidateId])
+  @@index([jobId])
+}
+
+model AssessmentAttempt {
+  id                   String    @id @default(cuid())
+  organizationId       String
+  assignmentId         String
+  attemptNumber        Int       @default(1)
+  status               String    @default("In Progress") // In Progress | Submitted | Evaluated | Published | Expired
+  submissionRef        String    @unique
+  submissionReason     String    @default("") // manual | time_expired
+  startedAt            DateTime  @default(now())
+  deadlineAt           DateTime
+  submittedAt          DateTime?
+  timeTakenSeconds     Int       @default(0)
+  questionSnapshotJson String    // immutable snapshot incl. marks & correct keys
+  totalQuestions       Int       @default(0)
+  attemptedCount       Int       @default(0)
+  correctCount         Int       @default(0)
+  incorrectCount       Int       @default(0)
+  objectiveScore       Float     @default(0)
+  descriptiveScore     Float     @default(0)
+  negativeMarksTotal   Float     @default(0)
+  totalPossibleMarks   Float     @default(0)
+  finalScore           Float     @default(0)
+  percentage           Float     @default(0)
+  passStatus           String    @default("Pending Evaluation") // Pending Evaluation | Pass | Fail
+  evaluationStatus     String    @default("Pending Evaluation") // Pending Evaluation | Provisional | Final | Published
+  sectionAnalyticsJson String    @default("[]")
+  topicAnalyticsJson   String    @default("[]")
+  evaluatorSummary     String    @default("")
+  publishedAt          DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  organization Organization               @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  assignment   VirtualInterviewAssignment @relation(fields: [assignmentId], references: [id], onDelete: Cascade)
+  answers      AssessmentAnswer[]
+  activityLogs AssessmentActivityLog[]
+  markAudits   AssessmentMarkAudit[]
+
+  @@index([organizationId, status])
+  @@index([assignmentId])
+}
+
+model AssessmentAnswer {
+  id               String    @id @default(cuid())
+  attemptId        String
+  questionId       String
+  answerJson       String    @default("[]") // string[] for MCQ/dropdown, [text] for descriptive
+  isCorrect        Boolean?
+  marksAwarded     Float     @default(0)
+  negativeApplied  Float     @default(0)
+  isFlagged        Boolean   @default(false)
+  visited          Boolean   @default(false)
+  timeSpentSeconds Int       @default(0)
+  evaluatorComment String    @default("")
+  evaluationStatus String    @default("Pending") // Pending | Auto | Manual
+  evaluatedByName  String    @default("")
+  evaluatedAt      DateTime?
+  updatedAt        DateTime  @updatedAt
+
+  attempt AssessmentAttempt @relation(fields: [attemptId], references: [id], onDelete: Cascade)
+
+  @@unique([attemptId, questionId])
+  @@index([attemptId])
+}
+
+model AssessmentActivityLog {
+  id           String   @id @default(cuid())
+  attemptId    String?
+  assignmentId String
+  eventType    String
+  detail       String   @default("")
+  createdAt    DateTime @default(now())
+
+  attempt    AssessmentAttempt?         @relation(fields: [attemptId], references: [id], onDelete: Cascade)
+  assignment VirtualInterviewAssignment @relation(fields: [assignmentId], references: [id], onDelete: Cascade)
+
+  @@index([assignmentId, createdAt])
+  @@index([attemptId])
+}
+
+model AssessmentMarkAudit {
+  id            String   @id @default(cuid())
+  attemptId     String
+  answerId      String
+  previousMarks Float
+  updatedMarks  Float
+  changedByName String
+  reason        String   @default("")
+  createdAt     DateTime @default(now())
+
+  attempt AssessmentAttempt @relation(fields: [attemptId], references: [id], onDelete: Cascade)
+
+  @@index([attemptId])
+}
