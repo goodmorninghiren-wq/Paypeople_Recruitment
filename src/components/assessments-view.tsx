@@ -14,6 +14,7 @@ import {
   Download,
   FileQuestion,
   KeyRound,
+  Loader2,
   Mail,
   Mic,
   Plus,
@@ -162,6 +163,8 @@ export function AssessmentsView({ user }: { user: SessionUser }) {
   const [evalAttempt, setEvalAttempt] = useState<AttemptRow | null>(null);
   const [gradeInputs, setGradeInputs] = useState<Record<string, { marks: number; comment: string; reason: string }>>({});
   const [compareIds, setCompareIds] = useState<string[]>([]);
+  const [busyAssignId, setBusyAssignId] = useState<string | null>(null);
+  const [evalBusy, setEvalBusy] = useState<string | null>(null);
 
   async function load() {
     setLoading(true);
@@ -253,6 +256,7 @@ export function AssessmentsView({ user }: { user: SessionUser }) {
   }
 
   async function regenerateCredentials(a: Assignment, sendEmail: boolean) {
+    setBusyAssignId(a.id);
     try {
       const r = await jfetch<CreatedCredentialItem>("/api/assessments/assignments", {
         method: "PUT",
@@ -264,9 +268,44 @@ export function AssessmentsView({ user }: { user: SessionUser }) {
       } else {
         toast.success("Fresh credentials generated");
       }
-      load();
+      void load();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Failed to regenerate credentials");
+    } finally {
+      setBusyAssignId(null);
+    }
+  }
+
+  async function extendAssignmentInstant(a: Assignment) {
+    const prev = assignments;
+    const extendedIso = new Date(new Date(a.availableUntil).getTime() + 30 * 60_000).toISOString();
+    setAssignments((cur) => cur.map((x) => (x.id === a.id ? { ...x, availableUntil: extendedIso } : x)));
+    toast.success("Extended by 30 minutes");
+    try {
+      await jfetch("/api/assessments/assignments", {
+        method: "PUT",
+        body: JSON.stringify({ id: a.id, action: "extend", extraMinutes: 30 }),
+      });
+      void load();
+    } catch (err) {
+      setAssignments(prev);
+      toast.error(err instanceof Error ? err.message : "Could not extend window");
+    }
+  }
+
+  async function cancelAssignmentInstant(a: Assignment) {
+    const prev = assignments;
+    setAssignments((cur) => cur.map((x) => (x.id === a.id ? { ...x, status: "Cancelled" } : x)));
+    toast.success("Interview cancelled");
+    try {
+      await jfetch("/api/assessments/assignments", {
+        method: "PUT",
+        body: JSON.stringify({ id: a.id, action: "cancel" }),
+      });
+      void load();
+    } catch (err) {
+      setAssignments(prev);
+      toast.error(err instanceof Error ? err.message : "Could not cancel interview");
     }
   }
 
@@ -598,15 +637,18 @@ export function AssessmentsView({ user }: { user: SessionUser }) {
                               variant="default"
                               className="h-7 px-2 text-[10px]"
                               title="Issue new credentials & send invite email to candidate"
+                              disabled={busyAssignId === a.id}
                               onClick={() => regenerateCredentials(a, true)}
                             >
-                              <Mail className="mr-1 h-3 w-3" /> Email Creds
+                              {busyAssignId === a.id ? <Loader2 className="mr-1 h-3 w-3 animate-spin" /> : <Mail className="mr-1 h-3 w-3" />}
+                              Email Creds
                             </Button>
                             <Button
                               size="sm"
                               variant="outline"
                               className="h-7 px-2 text-[10px]"
                               title="Regenerate credentials (show only)"
+                              disabled={busyAssignId === a.id}
                               onClick={() => regenerateCredentials(a, false)}
                             >
                               <KeyRound className="mr-1 h-3 w-3" /> New Creds
@@ -616,14 +658,7 @@ export function AssessmentsView({ user }: { user: SessionUser }) {
                               variant="outline"
                               className="h-7 px-2 text-[10px]"
                               title="Extend window & active deadline by 30 minutes"
-                              onClick={async () => {
-                                await jfetch("/api/assessments/assignments", {
-                                  method: "PUT",
-                                  body: JSON.stringify({ id: a.id, action: "extend", extraMinutes: 30 }),
-                                });
-                                toast.success("Extended by 30 minutes");
-                                load();
-                              }}
+                              onClick={() => extendAssignmentInstant(a)}
                             >
                               +30m
                             </Button>
@@ -632,14 +667,7 @@ export function AssessmentsView({ user }: { user: SessionUser }) {
                                 size="sm"
                                 variant="ghost"
                                 className="h-7 px-2 text-[10px] text-destructive"
-                                onClick={async () => {
-                                  await jfetch("/api/assessments/assignments", {
-                                    method: "PUT",
-                                    body: JSON.stringify({ id: a.id, action: "cancel" }),
-                                  });
-                                  toast.success("Interview cancelled");
-                                  load();
-                                }}
+                                onClick={() => cancelAssignmentInstant(a)}
                               >
                                 Cancel
                               </Button>
@@ -805,31 +833,70 @@ export function AssessmentsView({ user }: { user: SessionUser }) {
             </DialogDescription>
           </DialogHeader>
           {evalAttempt && (() => {
-            const snap = JSON.parse(evalAttempt.questionSnapshotJson || "[]") as { id: string; prompt: string; type: string; marks: number; correctAnswers: string[] }[];
+            const currentAttempt = evalAttempt;
+            const snap = JSON.parse(currentAttempt.questionSnapshotJson || "[]") as { id: string; prompt: string; type: string; marks: number; correctAnswers: string[] }[];
+            async function runEvalAction(
+              busyKey: string,
+              payload: Record<string, unknown>,
+              successMsg: string,
+              optimisticStatus?: string
+            ) {
+              const prevAttempts = attempts;
+              const prevCurrent = currentAttempt;
+              if (optimisticStatus) {
+                setEvalAttempt((cur) => cur ? { ...cur, evaluationStatus: optimisticStatus } : cur);
+                setAttempts((cur) => cur.map((x) => x.id === currentAttempt.id ? { ...x, evaluationStatus: optimisticStatus } : x));
+              }
+              setEvalBusy(busyKey);
+              try {
+                await jfetch("/api/assessments/evaluations", { method: "PUT", body: JSON.stringify(payload) });
+                toast.success(successMsg);
+                void load();
+              } catch (err) {
+                if (optimisticStatus) {
+                  setEvalAttempt(prevCurrent);
+                  setAttempts(prevAttempts);
+                }
+                toast.error(err instanceof Error ? err.message : "Evaluation update failed");
+              } finally {
+                setEvalBusy(null);
+              }
+            }
             return (
               <div className="space-y-4 text-xs">
                 <div className="flex flex-wrap gap-2">
-                  <Button size="sm" variant="outline" onClick={async () => {
-                    await jfetch("/api/assessments/evaluations", { method: "PUT", body: JSON.stringify({ attemptId: evalAttempt.id, action: "recalculate" }) });
-                    toast.success("Recalculated");
-                    load();
-                  }}>Recalculate</Button>
-                  <Button size="sm" variant="secondary" onClick={async () => {
-                    await jfetch("/api/assessments/evaluations", { method: "PUT", body: JSON.stringify({ attemptId: evalAttempt.id, action: "finalise" }) });
-                    toast.success("Marked Final");
-                    load();
-                  }}>Finalise Result</Button>
-                  <Button size="sm" onClick={async () => {
-                    await jfetch("/api/assessments/evaluations", { method: "PUT", body: JSON.stringify({ attemptId: evalAttempt.id, action: "publish" }) });
-                    toast.success("Published to candidate");
-                    load();
-                  }}>Publish Result</Button>
-                  <Button size="sm" variant="outline" onClick={() => printResultPdf(evalAttempt)}><Printer className="mr-1 h-3.5 w-3.5" /> PDF Report</Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={evalBusy !== null}
+                    onClick={() => runEvalAction("recalc", { attemptId: currentAttempt.id, action: "recalculate" }, "Recalculated")}
+                  >
+                    {evalBusy === "recalc" && <Loader2 className="mr-1 h-3 w-3 animate-spin" />}
+                    Recalculate
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={evalBusy !== null}
+                    onClick={() => runEvalAction("finalise", { attemptId: currentAttempt.id, action: "finalise" }, "Marked Final", "Final Result")}
+                  >
+                    {evalBusy === "finalise" && <Loader2 className="mr-1 h-3 w-3 animate-spin" />}
+                    Finalise Result
+                  </Button>
+                  <Button
+                    size="sm"
+                    disabled={evalBusy !== null}
+                    onClick={() => runEvalAction("publish", { attemptId: currentAttempt.id, action: "publish" }, "Published to candidate", "Published Result")}
+                  >
+                    {evalBusy === "publish" && <Loader2 className="mr-1 h-3 w-3 animate-spin" />}
+                    Publish Result
+                  </Button>
+                  <Button size="sm" variant="outline" onClick={() => printResultPdf(currentAttempt)}><Printer className="mr-1 h-3.5 w-3.5" /> PDF Report</Button>
                 </div>
 
                 <div className="space-y-2.5">
                   {snap.map((q, idx) => {
-                    const ans = evalAttempt.answers.find((a) => a.questionId === q.id);
+                    const ans = currentAttempt.answers.find((a) => a.questionId === q.id);
                     const given = ans ? (JSON.parse(ans.answerJson || "[]") as string[]).join(", ") : "Unanswered";
                     const gInput = gradeInputs[q.id] ?? { marks: ans?.marksAwarded ?? 0, comment: ans?.evaluatorComment ?? "", reason: "" };
                     return (
@@ -844,14 +911,18 @@ export function AssessmentsView({ user }: { user: SessionUser }) {
                           <div className="grid gap-2 pt-1 sm:grid-cols-4">
                             <Input type="number" min={0} max={q.marks} className="h-7 text-xs" value={gInput.marks} onChange={(e) => setGradeInputs((p) => ({ ...p, [q.id]: { ...gInput, marks: Number(e.target.value) } }))} />
                             <Input className="h-7 text-xs sm:col-span-2" placeholder="Evaluator comment" value={gInput.comment} onChange={(e) => setGradeInputs((p) => ({ ...p, [q.id]: { ...gInput, comment: e.target.value } }))} />
-                            <Button size="sm" className="h-7 text-xs" onClick={async () => {
-                              await jfetch("/api/assessments/evaluations", {
-                                method: "PUT",
-                                body: JSON.stringify({ attemptId: evalAttempt.id, answerId: ans.id, action: "grade_answer", marksAwarded: gInput.marks, evaluatorComment: gInput.comment, reason: "Manual descriptive evaluation" }),
-                              });
-                              toast.success("Marks saved & audited");
-                              load();
-                            }}>Save Marks</Button>
+                            <Button
+                              size="sm"
+                              className="h-7 text-xs"
+                              disabled={evalBusy !== null}
+                              onClick={() => runEvalAction(
+                                ans.id,
+                                { attemptId: currentAttempt.id, answerId: ans.id, action: "grade_answer", marksAwarded: gInput.marks, evaluatorComment: gInput.comment, reason: "Manual descriptive evaluation" },
+                                "Marks saved & audited"
+                              )}
+                            >
+                              {evalBusy === ans.id ? "Saving…" : "Save Marks"}
+                            </Button>
                           </div>
                         )}
                       </div>

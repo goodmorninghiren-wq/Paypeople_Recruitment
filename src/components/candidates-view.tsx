@@ -599,13 +599,55 @@ export function CandidateDetailView({
     setEditBusy(true);
     try {
       await apiClient.updateCandidate(cand.id, editForm);
+      setCand((prev) =>
+        prev
+          ? {
+              ...prev,
+              ...editForm,
+              experience: editForm.totalExperience || prev.experience,
+            }
+          : prev
+      );
       toast.success("Candidate profile updated");
       setEditOpen(false);
-      load();
+      void load();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Could not update candidate");
     } finally {
       setEditBusy(false);
+    }
+  }
+
+  async function updateDocStatusInstant(docId: string, verificationStatus: "Verified" | "Rejected") {
+    if (!cand) return;
+    const prev = cand;
+    setCand({
+      ...cand,
+      documents: cand.documents.map((doc) => (doc.id === docId ? { ...doc, verificationStatus } : doc)),
+    });
+    if (verificationStatus === "Verified") toast.success("Document verified");
+    else toast.warning("Document marked rejected");
+    try {
+      await apiClient.updateDocument(docId, { verificationStatus });
+    } catch (err) {
+      setCand(prev);
+      toast.error(err instanceof Error ? err.message : "Could not update document status");
+    }
+  }
+
+  async function deleteDocInstant(docId: string) {
+    if (!cand) return;
+    const prev = cand;
+    setCand({
+      ...cand,
+      documents: cand.documents.filter((doc) => doc.id !== docId),
+    });
+    toast.success("Document deleted");
+    try {
+      await apiClient.deleteDocument(docId);
+    } catch (err) {
+      setCand(prev);
+      toast.error(err instanceof Error ? err.message : "Could not delete document");
     }
   }
 
@@ -894,19 +936,19 @@ export function CandidateDetailView({
                               </a>
                               <Button
                                 size="sm" variant="ghost" className="h-6 px-1.5 text-emerald-600" title="Verify"
-                                onClick={async () => { await apiClient.updateDocument(d.id, { verificationStatus: "Verified" }); toast.success("Verified"); load(); }}
+                                onClick={() => updateDocStatusInstant(d.id, "Verified")}
                               >
                                 <Check className="h-3.5 w-3.5" />
                               </Button>
                               <Button
                                 size="sm" variant="ghost" className="h-6 px-1.5 text-amber-600" title="Reject"
-                                onClick={async () => { await apiClient.updateDocument(d.id, { verificationStatus: "Rejected" }); toast.warning("Marked rejected"); load(); }}
+                                onClick={() => updateDocStatusInstant(d.id, "Rejected")}
                               >
                                 <X className="h-3.5 w-3.5" />
                               </Button>
                               <Button
                                 size="sm" variant="ghost" className="h-6 px-1.5 text-destructive" title="Delete"
-                                onClick={async () => { await apiClient.deleteDocument(d.id); toast.success("Deleted"); load(); }}
+                                onClick={() => deleteDocInstant(d.id)}
                               >
                                 <Trash2 className="h-3.5 w-3.5" />
                               </Button>
@@ -945,13 +987,13 @@ export function CandidateDetailView({
                         </a>
                         <Button
                           size="sm" variant="ghost" className="h-6 px-1.5 text-emerald-600" title="Verify"
-                          onClick={async () => { await apiClient.updateDocument(d.id, { verificationStatus: "Verified" }); toast.success("Verified"); load(); }}
+                          onClick={() => updateDocStatusInstant(d.id, "Verified")}
                         >
                           <Check className="h-3.5 w-3.5" />
                         </Button>
                         <Button
                           size="sm" variant="ghost" className="h-6 px-1.5 text-destructive" title="Delete"
-                          onClick={async () => { await apiClient.deleteDocument(d.id); toast.success("Deleted"); load(); }}
+                          onClick={() => deleteDocInstant(d.id)}
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </Button>

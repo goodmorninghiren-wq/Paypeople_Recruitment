@@ -10,7 +10,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { apiClient, Application, Candidate, Job, PipelineStageConfig } from "@/lib/client";
-import { CANDIDATE_SOURCES, STAGE_STYLES } from "@/lib/constants";
+import { CANDIDATE_SOURCES, STAGE_STYLES, statusForStage } from "@/lib/constants";
 import type { NavState } from "@/components/app-shell";
 
 export function ApplicationsView({
@@ -32,8 +32,10 @@ export function ApplicationsView({
   const [stageFilter, setStageFilter] = useState("all");
   const [q, setQ] = useState("");
   const [addOpen, setAddOpen] = useState(false);
+  const [candQuery, setCandQuery] = useState("");
   const [newCand, setNewCand] = useState("");
   const [newJob, setNewJob] = useState("");
+  const [creatingApp, setCreatingApp] = useState(false);
   const [dragId, setDragId] = useState<string | null>(null);
 
   useEffect(() => {
@@ -56,11 +58,15 @@ export function ApplicationsView({
   useEffect(() => { load(); }, [jobFilter]);
 
   async function move(appId: string, stage: string) {
+    const prev = apps;
+    const nextStatus = statusForStage(stage);
+    // 0ms optimistic Kanban/table move — instant visual response!
+    setApps((list) => list.map((a) => (a.id === appId ? { ...a, stage, status: nextStatus } : a)));
     try {
       await apiClient.moveApplication(appId, stage);
-      setApps((prev) => prev.map((a) => (a.id === appId ? { ...a, stage } : a)));
       toast.success(`Moved to ${stage}`);
     } catch (err) {
+      setApps(prev);
       toast.error(err instanceof Error ? err.message : "Could not move stage");
     }
   }
@@ -261,10 +267,28 @@ export function ApplicationsView({
       <Dialog open={addOpen} onOpenChange={setAddOpen}>
         <DialogContent>
           <DialogHeader><DialogTitle>Add Candidate to Job Position</DialogTitle></DialogHeader>
-          <div className="space-y-3">
+          <div className="space-y-3 text-xs">
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
+              <Input
+                value={candQuery}
+                onChange={(e) => setCandQuery(e.target.value)}
+                placeholder="Search candidate by name, email or code…"
+                className="h-8 pl-8 text-xs"
+              />
+            </div>
             <Select value={newCand} onValueChange={setNewCand}>
               <SelectTrigger><SelectValue placeholder="Select candidate" /></SelectTrigger>
-              <SelectContent>{candidates.map((c) => <SelectItem key={c.id} value={c.id}>{c.name} ({c.email})</SelectItem>)}</SelectContent>
+              <SelectContent>
+                {candidates
+                  .filter((c) => {
+                    const needle = candQuery.trim().toLowerCase();
+                    if (!needle) return true;
+                    return c.name.toLowerCase().includes(needle) || c.email.toLowerCase().includes(needle) || c.candidateCode.toLowerCase().includes(needle);
+                  })
+                  .slice(0, 60)
+                  .map((c) => <SelectItem key={c.id} value={c.id}>{c.name} ({c.email})</SelectItem>)}
+              </SelectContent>
             </Select>
             <Select value={newJob} onValueChange={setNewJob}>
               <SelectTrigger><SelectValue placeholder="Select job opening" /></SelectTrigger>
@@ -273,21 +297,26 @@ export function ApplicationsView({
             <div className="flex justify-end gap-2">
               <Button variant="outline" onClick={() => setAddOpen(false)}>Cancel</Button>
               <Button
-                disabled={!newCand || !newJob}
+                disabled={creatingApp || !newCand || !newJob}
                 onClick={async () => {
+                  setCreatingApp(true);
                   try {
-                    await apiClient.createApplication(newCand, newJob);
+                    const created = await apiClient.createApplication(newCand, newJob);
+                    setApps((prev) => [created, ...prev]);
                     toast.success("Application created");
                     setAddOpen(false);
                     setNewCand("");
                     setNewJob("");
-                    load();
+                    setCandQuery("");
+                    void load();
                   } catch (err) {
                     toast.error(err instanceof Error ? err.message : "Failed");
+                  } finally {
+                    setCreatingApp(false);
                   }
                 }}
               >
-                Create Application
+                {creatingApp ? "Creating…" : "Create Application"}
               </Button>
             </div>
           </div>

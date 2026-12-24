@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Download, Mail, Search, Send } from "lucide-react";
+import { Download, Loader2, Mail, Search, Send } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -23,6 +23,7 @@ export function JoiningView({ onNavigate }: { user: SessionUser; onNavigate: (na
   const [signedFilter, setSignedFilter] = useState("all");
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
+  const [sendingId, setSendingId] = useState<string | null>(null);
 
   async function load() {
     setItems(await apiClient.listJoining());
@@ -123,9 +124,15 @@ export function JoiningView({ onNavigate }: { user: SessionUser; onNavigate: (na
                     <Select
                       value={j.status}
                       onValueChange={async (status) => {
-                        await apiClient.updateJoining(j.id, { status });
+                        const prev = items;
+                        setItems((cur) => cur.map((x) => (x.id === j.id ? { ...x, status } : x)));
                         toast.success(`Joining status updated: ${status}`);
-                        load();
+                        try {
+                          await apiClient.updateJoining(j.id, { status });
+                        } catch (err) {
+                          setItems(prev);
+                          toast.error(err instanceof Error ? err.message : "Could not update status");
+                        }
                       }}
                     >
                       <SelectTrigger className={`h-7 w-48 text-[11px] ${JOINING_STATUS_STYLES[j.status] || ""}`}><SelectValue /></SelectTrigger>
@@ -141,8 +148,16 @@ export function JoiningView({ onNavigate }: { user: SessionUser; onNavigate: (na
                           checked={item.completed}
                           onCheckedChange={async (checked) => {
                             const updated = checklist.map((c, i) => (i === idx ? { ...c, completed: Boolean(checked) } : c));
-                            await apiClient.updateJoining(j.id, { checklist: updated });
-                            load();
+                            const prev = items;
+                            setItems((cur) =>
+                              cur.map((x) => (x.id === j.id ? { ...x, checklistJson: JSON.stringify(updated) } : x))
+                            );
+                            try {
+                              await apiClient.updateJoining(j.id, { checklist: updated });
+                            } catch (err) {
+                              setItems(prev);
+                              toast.error(err instanceof Error ? err.message : "Could not update checklist");
+                            }
                           }}
                         />
                         <span className={item.completed ? "line-through text-muted-foreground" : ""}>
@@ -169,16 +184,21 @@ export function JoiningView({ onNavigate }: { user: SessionUser; onNavigate: (na
                         size="sm"
                         variant="outline"
                         className="h-8 text-xs"
+                        disabled={sendingId === j.id}
                         onClick={async () => {
+                          setSendingId(j.id);
                           try {
                             const r = await apiClient.updateJoining(j.id, { action: "send_joining_letter" });
                             toast[r.emailStatus === "Sent" ? "success" : "warning"](r.emailMessage || `Email: ${r.emailStatus}`);
                           } catch (err) {
                             toast.error(err instanceof Error ? err.message : "Failed to email joining letter");
+                          } finally {
+                            setSendingId(null);
                           }
                         }}
                       >
-                        <Mail className="mr-1 h-3 w-3" /> Email Letter
+                        {sendingId === j.id ? <Loader2 className="mr-1 h-3 w-3 animate-spin" /> : <Mail className="mr-1 h-3 w-3" />}
+                        {sendingId === j.id ? "Sending…" : "Email Letter"}
                       </Button>
                       <Button size="sm" variant="secondary" className="h-8 text-xs" onClick={() => onNavigate({ view: "candidate-detail", candidateId: j.candidateId })}>
                         <Send className="mr-1.5 h-3 w-3" /> EMS Transfer

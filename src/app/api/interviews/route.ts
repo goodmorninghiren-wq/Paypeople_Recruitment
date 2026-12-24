@@ -168,30 +168,32 @@ export const POST = async (req: Request) =>
       },
     });
 
-    await recordActivity({
-      organizationId: user.organizationId,
-      candidateId: app.candidateId,
-      applicationId: app.id,
-      type: "interview",
-      title: `Scheduled ${roundName}`,
-      description: `${date} at ${time} with ${interviewer}`,
-      actorName: user.name,
-    });
-    await createNotification({
-      organizationId: user.organizationId,
-      userId: interview.interviewerId,
-      eventType: "upcoming_interview",
-      title: `Interview Scheduled: ${app.candidate.name}`,
-      message: `${roundName} on ${date} at ${time} for ${app.job.title}.`,
-      linkView: "interviews",
-      linkId: interview.id,
-    });
-
-    if (body.sendInvite !== false && app.candidate.email) {
-      const tpl = await db.emailTemplate.findUnique({
-        where: { organizationId_key: { organizationId: user.organizationId, key: "interview_invite" } },
-      });
-      if (tpl) {
+    // Non-blocking activity, notification & SMTP invite so Schedule returns immediately
+    void Promise.allSettled([
+      recordActivity({
+        organizationId: user.organizationId,
+        candidateId: app.candidateId,
+        applicationId: app.id,
+        type: "interview",
+        title: `Scheduled ${roundName}`,
+        description: `${date} at ${time} with ${interviewer}`,
+        actorName: user.name,
+      }),
+      createNotification({
+        organizationId: user.organizationId,
+        userId: interview.interviewerId,
+        eventType: "upcoming_interview",
+        title: `Interview Scheduled: ${app.candidate.name}`,
+        message: `${roundName} on ${date} at ${time} for ${app.job.title}.`,
+        linkView: "interviews",
+        linkId: interview.id,
+      }),
+      (async () => {
+        if (body.sendInvite === false || !app.candidate.email) return;
+        const tpl = await db.emailTemplate.findUnique({
+          where: { organizationId_key: { organizationId: user.organizationId, key: "interview_invite" } },
+        });
+        if (!tpl) return;
         const vars = {
           candidateName: app.candidate.name,
           jobTitle: app.job.title,
@@ -209,16 +211,16 @@ export const POST = async (req: Request) =>
           body: renderTemplate(tpl.body, vars),
           templateKey: tpl.key,
         });
-      }
-    }
+      })(),
+      emitWebhookEvent({
+        organizationId: user.organizationId,
+        eventName: "interview.scheduled",
+        resourceType: "interview",
+        resourceId: interview.id,
+        data: { applicationId, date, time, meetingLink: interview.meetingLink },
+      }),
+    ]);
 
-    void emitWebhookEvent({
-      organizationId: user.organizationId,
-      eventName: "interview.scheduled",
-      resourceType: "interview",
-      resourceId: interview.id,
-      data: { applicationId, date, time, meetingLink: interview.meetingLink },
-    });
     invalidateOrgCache(user.organizationId, ["dashboard", "reports"]);
     return json(interview, 201);
   });

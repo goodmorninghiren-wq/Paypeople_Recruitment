@@ -26,7 +26,7 @@ export const PUT = async (req: Request, ctx: { params: Promise<{ id: string }> }
     let calendarSyncError = existing.calendarSyncError;
     let meetingLink = body.meetingLink !== undefined ? str(body.meetingLink).trim() : existing.meetingLink;
 
-    if (isRescheduled || nextStatus === "Cancelled") {
+    if (isRescheduled && nextStatus !== "Cancelled") {
       const calSync = await syncInterviewToGoogleCalendar({
         organizationId: user.organizationId,
         interviewId: id,
@@ -37,14 +37,29 @@ export const PUT = async (req: Request, ctx: { params: Promise<{ id: string }> }
         durationMinutes: body.durationMinutes !== undefined ? num(body.durationMinutes, existing.durationMinutes) : existing.durationMinutes,
         attendees: [existing.application.candidate.email, existing.interviewerEmail].filter(Boolean),
         existingEventId: existing.googleEventId,
-        cancel: nextStatus === "Cancelled",
       });
       googleEventId = calSync.googleEventId;
       googleCalendarSynced = calSync.synced;
       calendarSyncError = calSync.synced ? "" : calSync.error || "";
       if (calSync.meetingLink) meetingLink = calSync.meetingLink;
+    } else if (nextStatus === "Cancelled" && existing.googleEventId) {
+      // Cancel calendar event non-blocking so Cancel responds immediately
+      void syncInterviewToGoogleCalendar({
+        organizationId: user.organizationId,
+        interviewId: id,
+        summary: existing.roundName,
+        description: "",
+        date: nextDate,
+        time: nextTime,
+        durationMinutes: existing.durationMinutes,
+        attendees: [],
+        existingEventId: existing.googleEventId,
+        cancel: true,
+      });
+      googleCalendarSynced = false;
     }
 
+    const finalStatus = isRescheduled && nextStatus === "Scheduled" ? "Rescheduled" : nextStatus;
     const updated = await db.interview.update({
       where: { id },
       data: {
@@ -58,7 +73,7 @@ export const PUT = async (req: Request, ctx: { params: Promise<{ id: string }> }
         location: body.location !== undefined ? str(body.location).trim() : existing.location,
         meetingLink,
         instructions: body.instructions !== undefined ? str(body.instructions).trim() : existing.instructions,
-        status: isRescheduled && nextStatus === "Scheduled" ? "Rescheduled" : nextStatus,
+        status: finalStatus,
         feedback: body.feedback !== undefined ? str(body.feedback).trim() : existing.feedback,
         googleEventId,
         googleCalendarSynced,
@@ -68,26 +83,27 @@ export const PUT = async (req: Request, ctx: { params: Promise<{ id: string }> }
     });
 
     if (isRescheduled) {
-      await recordActivity({
-        organizationId: user.organizationId,
-        candidateId: existing.application.candidateId,
-        applicationId: existing.applicationId,
-        type: "interview",
-        title: `Rescheduled ${existing.roundName}`,
-        description: `Moved to ${nextDate} at ${nextTime}`,
-        actorName: user.name,
-      });
-      await createNotification({
-        organizationId: user.organizationId,
-        eventType: "interview_rescheduled",
-        title: "Interview Rescheduled",
-        message: `${existing.application.candidate.name} moved to ${nextDate} ${nextTime}.`,
-        linkView: "interviews",
-        linkId: id,
-      });
+      void Promise.allSettled([
+        recordActivity({
+          organizationId: user.organizationId,
+          candidateId: existing.application.candidateId,
+          applicationId: existing.applicationId,
+          type: "interview",
+          title: `Rescheduled ${existing.roundName}`,
+          description: `Moved to ${nextDate} at ${nextTime}`,
+          actorName: user.name,
+        }),
+        createNotification({
+          organizationId: user.organizationId,
+          eventType: "interview_rescheduled",
+          title: "Interview Rescheduled",
+          message: `${existing.application.candidate.name} moved to ${nextDate} ${nextTime}.`,
+          linkView: "interviews",
+          linkId: id,
+        }),
+      ]);
     }
 
-    const finalStatus = isRescheduled && nextStatus === "Scheduled" ? "Rescheduled" : nextStatus;
     void emitWebhookEvent({
       organizationId: user.organizationId,
       eventName: finalStatus === "Cancelled" ? "interview.cancelled" : finalStatus === "Completed" ? "interview.completed" : "interview.updated",

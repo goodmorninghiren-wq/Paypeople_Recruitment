@@ -1,13 +1,29 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { CalendarDays, ExternalLink, MessageSquareQuote, Plus, RefreshCw, Search, Video, XCircle } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import {
+  CalendarDays,
+  CheckCircle2,
+  Clock,
+  ExternalLink,
+  Mail,
+  MessageSquareQuote,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  Sparkles,
+  UserCheck,
+  Video,
+  XCircle,
+} from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
+import { Switch } from "@/components/ui/switch";
 import { Card, CardContent } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -15,6 +31,10 @@ import { PaginationBar } from "@/components/pagination-bar";
 import { apiClient, Application, Interview, OrgUser, SessionUser } from "@/lib/client";
 import { FEEDBACK_RECOMMENDATIONS, INTERVIEW_STATUS_STYLES, INTERVIEW_TYPES } from "@/lib/constants";
 import type { NavState } from "@/components/app-shell";
+
+function datePlusDays(days: number): string {
+  return new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10);
+}
 
 export function InterviewsView({
   user,
@@ -29,6 +49,11 @@ export function InterviewsView({
   const [apps, setApps] = useState<Application[]>([]);
   const [users, setUsers] = useState<OrgUser[]>([]);
   const [open, setOpen] = useState(Boolean(quickCreate));
+  const [appSearch, setAppSearch] = useState("");
+  const [scheduling, setScheduling] = useState(false);
+  const [rescheduling, setRescheduling] = useState(false);
+  const [submittingFb, setSubmittingFb] = useState(false);
+
   const [fbItem, setFbItem] = useState<Interview | null>(null);
   const [rescheduleItem, setRescheduleItem] = useState<Interview | null>(null);
   const [form, setForm] = useState({
@@ -38,10 +63,10 @@ export function InterviewsView({
     interviewerId: "",
     interviewer: "",
     interviewerEmail: "",
-    date: new Date(Date.now() + 86_400_000).toISOString().slice(0, 10),
+    date: datePlusDays(1),
     time: "11:00",
     durationMinutes: 45,
-    location: "Online",
+    location: "Online (Google Meet)",
     meetingLink: "",
     instructions: "",
     sendInvite: true,
@@ -63,45 +88,123 @@ export function InterviewsView({
   const [total, setTotal] = useState(0);
   const [totalPages, setTotalPages] = useState(1);
   const [serverInterviewers, setServerInterviewers] = useState<string[]>([]);
+  const [loading, setLoading] = useState(false);
 
   async function load(targetPage = page, targetSize = pageSize) {
-    const res = await apiClient.listInterviewsPage({
-      q: q.trim() || undefined,
-      status: statusFilter,
-      type: typeFilter === "all" ? undefined : typeFilter,
-      interviewer: interviewerFilter === "all" ? undefined : interviewerFilter,
-      dateFrom: dateFrom || undefined,
-      dateTo: dateTo || undefined,
-      page: targetPage,
-      pageSize: targetSize,
-    });
-    setItems(res.items);
-    setTotal(res.total);
-    setTotalPages(res.totalPages);
-    setServerInterviewers(res.interviewers);
+    setLoading(true);
+    try {
+      const res = await apiClient.listInterviewsPage({
+        q: q.trim() || undefined,
+        status: statusFilter,
+        type: typeFilter === "all" ? undefined : typeFilter,
+        interviewer: interviewerFilter === "all" ? undefined : interviewerFilter,
+        dateFrom: dateFrom || undefined,
+        dateTo: dateTo || undefined,
+        page: targetPage,
+        pageSize: targetSize,
+      });
+      setItems(res.items);
+      setTotal(res.total);
+      setTotalPages(res.totalPages);
+      setServerInterviewers(res.interviewers);
+    } finally {
+      setLoading(false);
+    }
   }
+
   useEffect(() => {
     Promise.all([apiClient.listApplications(), apiClient.listUsers()]).then(([a, u]) => {
       setApps(a);
       setUsers(u);
     });
   }, []);
+
   useEffect(() => {
     const t = setTimeout(() => {
       load(page, pageSize);
-    }, q ? 250 : 0);
+    }, q ? 200 : 0);
     return () => clearTimeout(t);
   }, [q, statusFilter, typeFilter, interviewerFilter, dateFrom, dateTo, page, pageSize]);
 
+  const filteredApps = useMemo(() => {
+    const needle = appSearch.trim().toLowerCase();
+    const list = apps.filter((a) => {
+      if (!needle) return true;
+      return (
+        (a.candidate?.name || "").toLowerCase().includes(needle) ||
+        (a.candidate?.email || "").toLowerCase().includes(needle) ||
+        (a.candidate?.candidateCode || "").toLowerCase().includes(needle) ||
+        (a.job?.title || "").toLowerCase().includes(needle) ||
+        a.stage.toLowerCase().includes(needle)
+      );
+    });
+    return list.slice(0, 50);
+  }, [apps, appSearch]);
+
+  const selectedApp = useMemo(() => apps.find((a) => a.id === form.applicationId) || null, [apps, form.applicationId]);
+
   async function schedule(e: React.FormEvent) {
     e.preventDefault();
+    if (!form.applicationId || !form.interviewer.trim() || scheduling) return;
+    setScheduling(true);
     try {
-      await apiClient.createInterview(form);
-      toast.success("Interview scheduled (Calendar invite queued/synced)");
+      const created = await apiClient.createInterview(form);
+      // Instant UI update: prepend created interview without waiting for reload
+      setItems((prev) => [created, ...prev]);
+      setTotal((t) => t + 1);
       setOpen(false);
-      load();
+      setAppSearch("");
+      toast.success(
+        created.meetingLink
+          ? "Interview scheduled & Google Meet ready!"
+          : "Interview scheduled! Invite queued."
+      );
+      void load(page, pageSize);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Failed to schedule");
+    } finally {
+      setScheduling(false);
+    }
+  }
+
+  async function cancelInterviewInstant(i: Interview) {
+    const prev = items;
+    // 0ms optimistic update
+    setItems((list) =>
+      statusFilter === "upcoming"
+        ? list.filter((x) => x.id !== i.id)
+        : list.map((x) => (x.id === i.id ? { ...x, status: "Cancelled" } : x))
+    );
+    if (statusFilter === "upcoming") setTotal((t) => Math.max(0, t - 1));
+    toast.success("Interview cancelled");
+    try {
+      await apiClient.updateInterview(i.id, { status: "Cancelled" });
+      void load(page, pageSize);
+    } catch (err) {
+      setItems(prev);
+      toast.error(err instanceof Error ? err.message : "Could not cancel interview");
+    }
+  }
+
+  async function rescheduleInstant() {
+    if (!rescheduleItem || rescheduling) return;
+    const target = rescheduleItem;
+    const prev = items;
+    setRescheduling(true);
+    // 0ms optimistic update + immediate modal close
+    setItems((list) =>
+      list.map((x) => (x.id === target.id ? { ...x, date: newDate, time: newTime, status: "Rescheduled" } : x))
+    );
+    setRescheduleItem(null);
+    toast.success("Interview rescheduled");
+    try {
+      await apiClient.updateInterview(target.id, { date: newDate, time: newTime });
+      void load(page, pageSize);
+    } catch (err) {
+      setItems(prev);
+      toast.error(err instanceof Error ? err.message : "Reschedule failed");
+    } finally {
+      setRescheduling(false);
     }
   }
 
@@ -125,12 +228,19 @@ export function InterviewsView({
           <h1 className="text-2xl font-bold tracking-tight">Interview Calendar</h1>
           <p className="text-sm text-muted-foreground">
             <span className="font-semibold text-foreground">{total.toLocaleString()}</span> matching interviews
-            {statusFilter === "upcoming" ? " (default: Upcoming)" : ""} · Server-paginated for 200+ scale.
+            {statusFilter === "upcoming" ? " (default: Upcoming)" : ""} · Google Meet sync &amp; instant scheduling.
           </p>
         </div>
-        {user.role !== "INTERVIEWER" && (
-          <Button onClick={() => setOpen(true)}><Plus className="mr-1.5 h-4 w-4" /> Schedule Interview</Button>
-        )}
+        <div className="flex gap-2">
+          <Button variant="outline" size="sm" onClick={() => load(page, pageSize)}>
+            <RefreshCw className={`mr-1.5 h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} /> Refresh
+          </Button>
+          {user.role !== "INTERVIEWER" && (
+            <Button onClick={() => setOpen(true)}>
+              <Plus className="mr-1.5 h-4 w-4" /> Schedule Interview
+            </Button>
+          )}
+        </div>
       </div>
 
       <Card>
@@ -167,7 +277,9 @@ export function InterviewsView({
           </Select>
           <Input type="date" value={dateFrom} onChange={(e) => { setDateFrom(e.target.value); setPage(1); }} className="h-8 w-36 text-xs" aria-label="From date" />
           <Input type="date" value={dateTo} onChange={(e) => { setDateTo(e.target.value); setPage(1); }} className="h-8 w-36 text-xs" aria-label="To date" />
-          <Button variant="ghost" size="sm" className="h-8 text-xs" onClick={resetInterviewFilters}>Reset</Button>
+          <Button variant="ghost" size="sm" className="h-8 text-xs" onClick={resetInterviewFilters}>
+            <RotateCcw className="mr-1 h-3 w-3" /> Reset
+          </Button>
         </CardContent>
       </Card>
 
@@ -176,8 +288,8 @@ export function InterviewsView({
           <table className="w-full text-sm">
             <thead className="border-b bg-muted/40 text-left text-xs text-muted-foreground">
               <tr>
-                <th className="px-4 py-2.5 font-medium">Date & Time</th>
-                <th className="px-3 py-2.5 font-medium">Candidate & Position</th>
+                <th className="px-4 py-2.5 font-medium">Date &amp; Time</th>
+                <th className="px-3 py-2.5 font-medium">Candidate &amp; Position</th>
                 <th className="px-3 py-2.5 font-medium">Round / Type</th>
                 <th className="px-3 py-2.5 font-medium">Interviewer</th>
                 <th className="px-3 py-2.5 font-medium">Meet / Sync</th>
@@ -198,7 +310,7 @@ export function InterviewsView({
                     <td className="px-3 py-2.5 text-xs">
                       <button
                         onClick={() => i.application && onNavigate({ view: "candidate-detail", candidateId: i.application.candidate.id })}
-                        className="font-medium hover:text-primary hover:underline"
+                        className="font-semibold hover:text-primary hover:underline text-left"
                       >
                         {i.application?.candidate.name}
                       </button>
@@ -250,12 +362,8 @@ export function InterviewsView({
                               size="sm"
                               variant="ghost"
                               className="h-7 px-2 text-destructive"
-                              title="Cancel"
-                              onClick={async () => {
-                                await apiClient.updateInterview(i.id, { status: "Cancelled" });
-                                toast.success("Interview cancelled");
-                                load();
-                              }}
+                              title="Cancel Interview"
+                              onClick={() => cancelInterviewInstant(i)}
                             >
                               <XCircle className="h-3.5 w-3.5" />
                             </Button>
@@ -280,55 +388,194 @@ export function InterviewsView({
         </CardContent>
       </Card>
 
-      {/* Schedule Dialog */}
+      {/* IMPROVED SEARCHABLE SCHEDULE INTERVIEW DIALOG */}
       <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className="max-w-lg">
+        <DialogContent className="max-h-[92vh] max-w-2xl overflow-y-auto">
           <DialogHeader>
-            <DialogTitle className="flex items-center gap-2"><CalendarDays className="h-4 w-4 text-primary" /> Schedule Interview</DialogTitle>
-            <DialogDescription>Creates Google Calendar & Meet link automatically when Google OAuth is connected.</DialogDescription>
+            <DialogTitle className="flex items-center gap-2 text-lg">
+              <CalendarDays className="h-5 w-5 text-primary" /> Schedule Interview
+            </DialogTitle>
+            <DialogDescription>
+              Search and select a candidate application, set timing &amp; interviewer, and auto-create Google Meet + email invitation.
+            </DialogDescription>
           </DialogHeader>
-          <form onSubmit={schedule} className="grid gap-3 sm:grid-cols-2">
-            <div className="sm:col-span-2 space-y-1">
-              <Label>Candidate & Position *</Label>
-              <Select value={form.applicationId} onValueChange={(v) => setForm({ ...form, applicationId: v })}>
-                <SelectTrigger><SelectValue placeholder="Select application" /></SelectTrigger>
-                <SelectContent>
-                  {apps.map((a) => <SelectItem key={a.id} value={a.id}>{a.candidate?.name} — {a.job?.title}</SelectItem>)}
-                </SelectContent>
-              </Select>
+
+          <form onSubmit={schedule} className="space-y-4 text-xs">
+            {/* 1. SEARCHABLE CANDIDATE & APPLICATION PICKER */}
+            <div className="space-y-2 rounded-xl border bg-muted/20 p-3.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                  1. Search &amp; Select Candidate Application *
+                </span>
+                <span className="text-[10px] text-muted-foreground">{apps.length} total applications</span>
+              </div>
+
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
+                <Input
+                  value={appSearch}
+                  onChange={(e) => setAppSearch(e.target.value)}
+                  placeholder="Search candidate by name, email, code, position or stage…"
+                  className="h-8 bg-background pl-8 text-xs"
+                />
+              </div>
+
+              {selectedApp && (
+                <div className="flex items-center justify-between rounded-lg border border-primary/40 bg-primary/5 px-3 py-2">
+                  <div>
+                    <p className="font-semibold">{selectedApp.candidate?.name}</p>
+                    <p className="text-[11px] text-muted-foreground">
+                      {selectedApp.candidate?.email} · {selectedApp.job?.title} ({selectedApp.stage})
+                    </p>
+                  </div>
+                  <CheckCircle2 className="h-4 w-4 shrink-0 text-primary" />
+                </div>
+              )}
+
+              <div className="max-h-40 divide-y overflow-y-auto rounded-lg border bg-background">
+                {filteredApps.length === 0 ? (
+                  <p className="p-4 text-center text-muted-foreground">No applications match &ldquo;{appSearch}&rdquo;.</p>
+                ) : (
+                  filteredApps.map((a) => {
+                    const active = form.applicationId === a.id;
+                    return (
+                      <button
+                        key={a.id}
+                        type="button"
+                        onClick={() => setForm((f) => ({ ...f, applicationId: a.id }))}
+                        className={`flex w-full items-center justify-between gap-2 px-3 py-2 text-left transition-colors ${
+                          active ? "bg-primary/10 font-medium" : "hover:bg-muted/40"
+                        }`}
+                      >
+                        <div className="flex min-w-0 items-center gap-2">
+                          <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-primary/10 text-[10px] font-bold text-primary">
+                            {(a.candidate?.name || "?").slice(0, 2).toUpperCase()}
+                          </div>
+                          <div className="min-w-0">
+                            <p className="truncate font-semibold">{a.candidate?.name}</p>
+                            <p className="truncate text-[10px] text-muted-foreground">
+                              {a.job?.title} · {a.candidate?.email || "No email"}
+                            </p>
+                          </div>
+                        </div>
+                        <Badge variant="outline" className="shrink-0 text-[9px]">{a.stage}</Badge>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
             </div>
-            <div className="space-y-1">
-              <Label>Interview Type</Label>
-              <Select value={form.interviewType} onValueChange={(v) => setForm({ ...form, interviewType: v, roundName: `${v} Interview` })}>
-                <SelectTrigger><SelectValue /></SelectTrigger>
-                <SelectContent>{INTERVIEW_TYPES.map((t) => <SelectItem key={t} value={t}>{t}</SelectItem>)}</SelectContent>
-              </Select>
+
+            {/* 2. ROUND, INTERVIEWER & TIMING */}
+            <div className="space-y-3 rounded-xl border bg-muted/20 p-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                  <Clock className="h-3.5 w-3.5 text-primary" /> 2. Round, Interviewer &amp; Timing
+                </span>
+                <div className="flex flex-wrap gap-1">
+                  <Button type="button" size="sm" variant="outline" className="h-6 px-2 text-[10px]" onClick={() => setForm((f) => ({ ...f, date: datePlusDays(0), time: "16:30" }))}>
+                    Today 4:30 PM
+                  </Button>
+                  <Button type="button" size="sm" variant="outline" className="h-6 px-2 text-[10px]" onClick={() => setForm((f) => ({ ...f, date: datePlusDays(1), time: "11:00" }))}>
+                    Tomorrow 11 AM
+                  </Button>
+                  <Button type="button" size="sm" variant="outline" className="h-6 px-2 text-[10px]" onClick={() => setForm((f) => ({ ...f, date: datePlusDays(1), time: "15:00" }))}>
+                    Tomorrow 3 PM
+                  </Button>
+                </div>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="space-y-1">
+                  <Label>Interview Type</Label>
+                  <Select value={form.interviewType} onValueChange={(v) => setForm({ ...form, interviewType: v, roundName: `${v} Round` })}>
+                    <SelectTrigger className="bg-background"><SelectValue /></SelectTrigger>
+                    <SelectContent>{INTERVIEW_TYPES.map((t) => <SelectItem key={t} value={t}>{t}</SelectItem>)}</SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1">
+                  <Label>Round Name</Label>
+                  <Input className="bg-background" value={form.roundName} onChange={(e) => setForm({ ...form, roundName: e.target.value })} />
+                </div>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-3">
+                <div className="space-y-1">
+                  <Label className="flex items-center gap-1"><UserCheck className="h-3 w-3" /> Pick Team Interviewer</Label>
+                  <Select
+                    value={form.interviewerId || "custom"}
+                    onValueChange={(v) => {
+                      if (v === "custom") {
+                        setForm({ ...form, interviewerId: "" });
+                        return;
+                      }
+                      const u = users.find((x) => x.id === v);
+                      if (u) setForm({ ...form, interviewerId: u.id, interviewer: u.name, interviewerEmail: u.email });
+                    }}
+                  >
+                    <SelectTrigger className="bg-background"><SelectValue placeholder="Choose user" /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="custom">Custom / External</SelectItem>
+                      {users.map((u) => <SelectItem key={u.id} value={u.id}>{u.name} ({u.role.replace(/_/g, " ")})</SelectItem>)}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1">
+                  <Label>Interviewer Name *</Label>
+                  <Input className="bg-background" value={form.interviewer} onChange={(e) => setForm({ ...form, interviewer: e.target.value })} placeholder="e.g. CA Hiren Soni" required />
+                </div>
+                <div className="space-y-1">
+                  <Label>Interviewer Email</Label>
+                  <Input type="email" className="bg-background" value={form.interviewerEmail} onChange={(e) => setForm({ ...form, interviewerEmail: e.target.value })} placeholder="partner@firm.com" />
+                </div>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-4">
+                <div className="space-y-1"><Label>Date *</Label><Input type="date" className="bg-background" value={form.date} onChange={(e) => setForm({ ...form, date: e.target.value })} required /></div>
+                <div className="space-y-1"><Label>Time *</Label><Input type="time" className="bg-background" value={form.time} onChange={(e) => setForm({ ...form, time: e.target.value })} required /></div>
+                <div className="space-y-1">
+                  <Label>Duration (min)</Label>
+                  <Select value={String(form.durationMinutes)} onValueChange={(v) => setForm({ ...form, durationMinutes: Number(v) })}>
+                    <SelectTrigger className="bg-background"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="30">30 minutes</SelectItem>
+                      <SelectItem value="45">45 minutes</SelectItem>
+                      <SelectItem value="60">60 minutes</SelectItem>
+                      <SelectItem value="90">90 minutes</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1">
+                  <Label>Location / Mode</Label>
+                  <Input className="bg-background" value={form.location} onChange={(e) => setForm({ ...form, location: e.target.value })} />
+                </div>
+              </div>
             </div>
-            <div className="space-y-1"><Label>Round Name</Label><Input value={form.roundName} onChange={(e) => setForm({ ...form, roundName: e.target.value })} /></div>
-            <div className="sm:col-span-2 space-y-1">
-              <Label>Interviewer *</Label>
-              <Select
-                value={form.interviewerId || "custom"}
-                onValueChange={(v) => {
-                  const u = users.find((x) => x.id === v);
-                  if (u) setForm({ ...form, interviewerId: u.id, interviewer: u.name, interviewerEmail: u.email });
-                }}
-              >
-                <SelectTrigger><SelectValue placeholder="Pick team member" /></SelectTrigger>
-                <SelectContent>
-                  {users.map((u) => <SelectItem key={u.id} value={u.id}>{u.name} ({u.role.replace(/_/g, " ")})</SelectItem>)}
-                </SelectContent>
-              </Select>
+
+            {/* 3. MEETING LINK, INSTRUCTIONS & EMAIL */}
+            <div className="space-y-2.5 rounded-xl border bg-muted/20 p-3.5">
+              <div className="space-y-1">
+                <Label>Online Meeting Link (optional — auto-created when Google Meet is connected)</Label>
+                <Input className="bg-background" placeholder="Leave blank for automatic Google Meet link" value={form.meetingLink} onChange={(e) => setForm({ ...form, meetingLink: e.target.value })} />
+              </div>
+              <div className="space-y-1">
+                <Label>Instructions for Candidate / Panel</Label>
+                <Textarea rows={2} className="bg-background" value={form.instructions} onChange={(e) => setForm({ ...form, instructions: e.target.value })} placeholder="Topics to prepare, documents or GST portal samples to keep ready…" />
+              </div>
+              <label className="flex items-center justify-between rounded-lg border bg-background px-3 py-2">
+                <span className="flex items-center gap-2 font-medium">
+                  <Mail className="h-4 w-4 text-primary" /> Email invitation &amp; Meet link to candidate automatically
+                </span>
+                <Switch checked={form.sendInvite} onCheckedChange={(v) => setForm({ ...form, sendInvite: v })} />
+              </label>
             </div>
-            <div className="space-y-1"><Label>Date *</Label><Input type="date" value={form.date} onChange={(e) => setForm({ ...form, date: e.target.value })} required /></div>
-            <div className="space-y-1"><Label>Time *</Label><Input type="time" value={form.time} onChange={(e) => setForm({ ...form, time: e.target.value })} required /></div>
-            <div className="space-y-1"><Label>Duration (min)</Label><Input type="number" min={15} value={form.durationMinutes} onChange={(e) => setForm({ ...form, durationMinutes: Number(e.target.value) })} /></div>
-            <div className="space-y-1"><Label>Location</Label><Input value={form.location} onChange={(e) => setForm({ ...form, location: e.target.value })} /></div>
-            <div className="sm:col-span-2 space-y-1"><Label>Online Meeting Link (optional)</Label><Input placeholder="Auto-generated if Google Meet is connected" value={form.meetingLink} onChange={(e) => setForm({ ...form, meetingLink: e.target.value })} /></div>
-            <div className="sm:col-span-2 space-y-1"><Label>Instructions</Label><Textarea rows={2} value={form.instructions} onChange={(e) => setForm({ ...form, instructions: e.target.value })} /></div>
-            <div className="sm:col-span-2 flex justify-end gap-2 pt-2">
+
+            <div className="flex justify-end gap-2 pt-1">
               <Button type="button" variant="outline" onClick={() => setOpen(false)}>Cancel</Button>
-              <Button type="submit" disabled={!form.applicationId || !form.interviewer}>Schedule Interview</Button>
+              <Button type="submit" disabled={scheduling || !form.applicationId || !form.interviewer.trim()}>
+                <Sparkles className="mr-1.5 h-3.5 w-3.5" />
+                {scheduling ? "Scheduling…" : "Schedule Interview"}
+              </Button>
             </div>
           </form>
         </DialogContent>
@@ -347,16 +594,8 @@ export function InterviewsView({
           </div>
           <div className="flex justify-end gap-2 pt-2">
             <Button variant="outline" onClick={() => setRescheduleItem(null)}>Cancel</Button>
-            <Button
-              onClick={async () => {
-                if (!rescheduleItem) return;
-                await apiClient.updateInterview(rescheduleItem.id, { date: newDate, time: newTime });
-                toast.success("Interview rescheduled");
-                setRescheduleItem(null);
-                load();
-              }}
-            >
-              Update Schedule
+            <Button disabled={rescheduling} onClick={rescheduleInstant}>
+              {rescheduling ? "Updating…" : "Update Schedule"}
             </Button>
           </div>
         </DialogContent>
@@ -404,15 +643,23 @@ export function InterviewsView({
           <div className="flex justify-end gap-2">
             <Button variant="outline" onClick={() => setFbItem(null)}>Cancel</Button>
             <Button
+              disabled={submittingFb}
               onClick={async () => {
-                if (!fbItem) return;
-                await apiClient.submitFeedback({ interviewId: fbItem.id, ...fbForm });
-                toast.success("Interview feedback recorded");
-                setFbItem(null);
-                load();
+                if (!fbItem || submittingFb) return;
+                setSubmittingFb(true);
+                try {
+                  await apiClient.submitFeedback({ interviewId: fbItem.id, ...fbForm });
+                  toast.success("Interview feedback recorded");
+                  setFbItem(null);
+                  void load(page, pageSize);
+                } catch (err) {
+                  toast.error(err instanceof Error ? err.message : "Failed to submit feedback");
+                } finally {
+                  setSubmittingFb(false);
+                }
               }}
             >
-              Submit Feedback
+              {submittingFb ? "Submitting…" : "Submit Feedback"}
             </Button>
           </div>
         </DialogContent>

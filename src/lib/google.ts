@@ -248,6 +248,7 @@ export async function syncInterviewToGoogleCalendar(params: {
         {
           method: "DELETE",
           headers: { Authorization: `Bearer ${token}` },
+          signal: AbortSignal.timeout(4000),
         }
       );
       if (res.ok || res.status === 404 || res.status === 410) {
@@ -285,6 +286,7 @@ export async function syncInterviewToGoogleCalendar(params: {
         "Content-Type": "application/json",
       },
       body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(4500),
     });
 
     if (!res.ok) {

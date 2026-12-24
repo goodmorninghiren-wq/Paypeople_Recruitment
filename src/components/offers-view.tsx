@@ -7,6 +7,7 @@ import {
   Download,
   FileBadge2,
   FileText,
+  Loader2,
   Lock,
   Mail,
   Plus,
@@ -54,6 +55,7 @@ export function OffersView({
   const [q, setQ] = useState("");
   const [statusFilter, setStatusFilter] = useState("active_offers");
   const [deptFilter, setDeptFilter] = useState("all");
+  const [busyOfferId, setBusyOfferId] = useState<string | null>(null);
 
   const canManageTemplates = ["SUPER_ADMIN", "ORG_ADMIN", "HR_ADMIN", "RECRUITMENT_MANAGER"].includes(user.role);
 
@@ -110,12 +112,33 @@ export function OffersView({
 
   async function quickEmailPdf(o: Offer) {
     if (!o.candidate?.email) return toast.error("Candidate has no email address on file.");
+    setBusyOfferId(o.id);
     try {
       const res = await apiClient.updateOffer(o.id, { action: "send_email", attachPdf: true });
       toast[res.emailStatus === "Sent" ? "success" : "warning"](res.emailMessage || `Offer email: ${res.emailStatus}`);
-      load();
+      void load();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Failed to email offer");
+    } finally {
+      setBusyOfferId(null);
+    }
+  }
+
+  async function updateOfferStatusInstant(o: Offer, status: string, sendEmail = false) {
+    const prev = offers;
+    setOffers((cur) => cur.map((x) => (x.id === o.id ? { ...x, status } : x)));
+    if (status === "Accepted") toast.success("Offer accepted — joining record created!");
+    else if (status === "Rejected") toast.success("Offer marked rejected");
+    else if (status === "Released") toast.info("Offer released — sending letter to candidate…");
+    try {
+      const res = await apiClient.updateOffer(o.id, { status, sendEmail });
+      if (status === "Released") {
+        toast.success(`Offer released & emailed (${res.emailStatus || "Sent"})`);
+      }
+      void load();
+    } catch (err) {
+      setOffers(prev);
+      toast.error(err instanceof Error ? err.message : "Action failed");
     }
   }
 
@@ -273,23 +296,23 @@ export function OffersView({
                             <Download className="h-3 w-3" />
                           </Button>
                         </a>
-                        <Button size="sm" variant="default" className="h-7 px-2 text-[11px]" title="Email Offer Letter with PDF attached" onClick={() => quickEmailPdf(o)}>
-                          <Mail className="mr-1 h-3 w-3" /> Email PDF
+                        <Button
+                          size="sm"
+                          variant="default"
+                          className="h-7 px-2 text-[11px]"
+                          title="Email Offer Letter with PDF attached"
+                          disabled={busyOfferId === o.id}
+                          onClick={() => quickEmailPdf(o)}
+                        >
+                          {busyOfferId === o.id ? <Loader2 className="mr-1 h-3 w-3 animate-spin" /> : <Mail className="mr-1 h-3 w-3" />}
+                          {busyOfferId === o.id ? "Sending…" : "Email PDF"}
                         </Button>
                         {["Draft", "Pending Approval"].includes(o.status) && (
                           <Button
                             size="sm"
                             variant="secondary"
                             className="h-7 px-2 text-[11px]"
-                            onClick={async () => {
-                              try {
-                                const res = await apiClient.updateOffer(o.id, { status: "Released", sendEmail: true });
-                                toast.success(`Offer released & emailed (${res.emailStatus || "Sent"})`);
-                                load();
-                              } catch (err) {
-                                toast.error(err instanceof Error ? err.message : "Forbidden");
-                              }
-                            }}
+                            onClick={() => updateOfferStatusInstant(o, "Released", true)}
                           >
                             <Send className="mr-1 h-3 w-3" /> Release
                           </Button>
@@ -300,11 +323,7 @@ export function OffersView({
                               size="sm"
                               variant="outline"
                               className="h-7 px-2 text-[11px] text-emerald-600"
-                              onClick={async () => {
-                                await apiClient.updateOffer(o.id, { status: "Accepted" });
-                                toast.success("Offer accepted — joining record created!");
-                                load();
-                              }}
+                              onClick={() => updateOfferStatusInstant(o, "Accepted")}
                             >
                               <Check className="mr-1 h-3 w-3" /> Accept
                             </Button>
@@ -313,11 +332,7 @@ export function OffersView({
                               variant="ghost"
                               className="h-7 px-2 text-destructive"
                               title="Mark Rejected"
-                              onClick={async () => {
-                                await apiClient.updateOffer(o.id, { status: "Rejected" });
-                                toast.success("Offer marked rejected");
-                                load();
-                              }}
+                              onClick={() => updateOfferStatusInstant(o, "Rejected")}
                             >
                               <X className="h-3.5 w-3.5" />
                             </Button>
