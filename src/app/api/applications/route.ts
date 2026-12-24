@@ -11,16 +11,42 @@ export const GET = async (req: Request) =>
     const jobId = sp.get("jobId") || "";
     const candidateId = sp.get("candidateId") || "";
     const stage = sp.get("stage") || "";
-    const cacheKey = `org:${user.organizationId}:applications:${jobId}|${candidateId}|${stage}`;
+    const compact = sp.get("compact") === "1";
+    const cacheKey = `org:${user.organizationId}:applications:${compact ? "compact" : "full"}|${jobId}|${candidateId}|${stage}`;
 
-    return cachedJsonResponse(cacheKey, 20, async () => {
+    return cachedJsonResponse(cacheKey, 25, async () => {
+      const where = {
+        organizationId: user.organizationId,
+        ...(jobId ? { jobId } : {}),
+        ...(candidateId ? { candidateId } : {}),
+        ...(stage ? { stage } : {}),
+      };
+
+      if (compact) {
+        return db.application.findMany({
+          where,
+          select: {
+            id: true,
+            candidateId: true,
+            jobId: true,
+            stage: true,
+            status: true,
+            source: true,
+            appliedAt: true,
+            updatedAt: true,
+            candidate: {
+              select: { id: true, candidateCode: true, name: true, email: true },
+            },
+            job: {
+              select: { id: true, jobCode: true, title: true, department: true },
+            },
+          },
+          orderBy: { updatedAt: "desc" },
+        });
+      }
+
       return db.application.findMany({
-        where: {
-          organizationId: user.organizationId,
-          ...(jobId ? { jobId } : {}),
-          ...(candidateId ? { candidateId } : {}),
-          ...(stage ? { stage } : {}),
-        },
+        where,
         include: {
           candidate: {
             select: {
@@ -74,30 +100,32 @@ export const POST = async (req: Request) =>
       include: { candidate: true, job: true },
     });
 
-    await recordActivity({
-      organizationId: user.organizationId,
-      candidateId,
-      applicationId: app.id,
-      type: "stage_change",
-      title: `Applied for ${job.title}`,
-      description: `Added to stage: ${initialStage}`,
-      actorName: user.name,
-    });
-    await createNotification({
-      organizationId: user.organizationId,
-      eventType: "new_application",
-      title: "New Application",
-      message: `${candidate.name} applied for ${job.title}.`,
-      linkView: "candidate-detail",
-      linkId: candidate.id,
-    });
-    void emitWebhookEvent({
-      organizationId: user.organizationId,
-      eventName: "application.created",
-      resourceType: "application",
-      resourceId: app.id,
-      data: { candidateId, jobId, stage: initialStage },
-    });
-    invalidateOrgCache(user.organizationId, ["dashboard", "reports"]);
+    void Promise.allSettled([
+      recordActivity({
+        organizationId: user.organizationId,
+        candidateId,
+        applicationId: app.id,
+        type: "stage_change",
+        title: `Applied for ${job.title}`,
+        description: `Added to stage: ${initialStage}`,
+        actorName: user.name,
+      }),
+      createNotification({
+        organizationId: user.organizationId,
+        eventType: "new_application",
+        title: "New Application",
+        message: `${candidate.name} applied for ${job.title}.`,
+        linkView: "candidate-detail",
+        linkId: candidate.id,
+      }),
+      emitWebhookEvent({
+        organizationId: user.organizationId,
+        eventName: "application.created",
+        resourceType: "application",
+        resourceId: app.id,
+        data: { candidateId, jobId, stage: initialStage },
+      }),
+    ]);
+    invalidateOrgCache(user.organizationId);
     return json(app, 201);
   });

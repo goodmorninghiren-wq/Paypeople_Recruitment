@@ -598,8 +598,15 @@ export const apiClient = {
   resumeUrl: (key: string) => `/api/resumes?key=${encodeURIComponent(key)}`,
 
   /* applications & pipeline */
-  listApplications: (filters?: { jobId?: string; candidateId?: string; stage?: string }) =>
-    api<Application[]>(`/api/applications${qs({ ...filters })}`),
+  listApplications: (filters?: { jobId?: string; candidateId?: string; stage?: string; compact?: boolean }) =>
+    api<Application[]>(
+      `/api/applications${qs({
+        jobId: filters?.jobId,
+        candidateId: filters?.candidateId,
+        stage: filters?.stage,
+        compact: filters?.compact ? "1" : undefined,
+      })}`
+    ),
   createApplication: (candidateId: string, jobId: string, stage?: string) =>
     api<Application>("/api/applications", { method: "POST", body: JSON.stringify({ candidateId, jobId, stage }) }),
   moveApplication: (id: string, stage: string, remark?: string) =>

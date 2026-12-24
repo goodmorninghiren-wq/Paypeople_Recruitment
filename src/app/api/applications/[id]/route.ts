@@ -43,7 +43,18 @@ export const PUT = async (req: Request, ctx: { params: Promise<{ id: string }> }
         recruiterRemarks: body.recruiterRemarks !== undefined ? str(body.recruiterRemarks).trim() : existing.recruiterRemarks,
         internalNotes: body.internalNotes !== undefined ? str(body.internalNotes).trim() : existing.internalNotes,
       },
-      include: { candidate: true, job: true, history: { orderBy: { changedAt: "desc" } } },
+      select: {
+        id: true,
+        candidateId: true,
+        jobId: true,
+        stage: true,
+        status: true,
+        source: true,
+        recruiterRemarks: true,
+        internalNotes: true,
+        appliedAt: true,
+        updatedAt: true,
+      },
     });
 
     if (newStage !== existing.stage) {
@@ -56,15 +67,6 @@ export const PUT = async (req: Request, ctx: { params: Promise<{ id: string }> }
           changedByName: user.name,
           remark,
         },
-      });
-      await recordActivity({
-        organizationId: user.organizationId,
-        candidateId: existing.candidateId,
-        applicationId: id,
-        type: "stage_change",
-        title: `Moved to ${newStage}`,
-        description: `${existing.stage} → ${newStage}${remark ? ` — ${remark}` : ""}`,
-        actorName: user.name,
       });
 
       // Auto-initialize joining record when moved into Joining Formalities / Joined
@@ -96,27 +98,40 @@ export const PUT = async (req: Request, ctx: { params: Promise<{ id: string }> }
         }
       }
 
-      await auditLog({
-        organizationId: user.organizationId,
-        userId: user.id,
-        userName: user.name,
-        action: "move_application_stage",
-        entityType: "application",
-        entityId: id,
-        details: { from: existing.stage, to: newStage },
-      });
-      void emitWebhookEvent({
-        organizationId: user.organizationId,
-        eventName:
-          newStage === "Shortlisted" ? "application.shortlisted"
-          : newStage === "Rejected" ? "application.rejected"
-          : newStage === "Joined" ? "candidate.joined"
-          : "application.stage_changed",
-        resourceType: "application",
-        resourceId: id,
-        data: { previousStage: existing.stage, newStage, candidateId: existing.candidateId, jobId: existing.jobId },
-      });
-      invalidateOrgCache(user.organizationId, ["dashboard", "reports"]);
+      invalidateOrgCache(user.organizationId);
+      void Promise.allSettled([
+        recordActivity({
+          organizationId: user.organizationId,
+          candidateId: existing.candidateId,
+          applicationId: id,
+          type: "stage_change",
+          title: `Moved to ${newStage}`,
+          description: `${existing.stage} → ${newStage}${remark ? ` — ${remark}` : ""}`,
+          actorName: user.name,
+        }),
+        auditLog({
+          organizationId: user.organizationId,
+          userId: user.id,
+          userName: user.name,
+          action: "move_application_stage",
+          entityType: "application",
+          entityId: id,
+          details: { from: existing.stage, to: newStage },
+        }),
+        emitWebhookEvent({
+          organizationId: user.organizationId,
+          eventName:
+            newStage === "Shortlisted" ? "application.shortlisted"
+            : newStage === "Rejected" ? "application.rejected"
+            : newStage === "Joined" ? "candidate.joined"
+            : "application.stage_changed",
+          resourceType: "application",
+          resourceId: id,
+          data: { previousStage: existing.stage, newStage, candidateId: existing.candidateId, jobId: existing.jobId },
+        }),
+      ]);
+    } else {
+      invalidateOrgCache(user.organizationId);
     }
 
     return json(updated);
@@ -129,6 +144,6 @@ export const DELETE = async (req: Request, ctx: { params: Promise<{ id: string }
     const existing = await db.application.findFirst({ where: { id, organizationId: user.organizationId } });
     if (!existing) throw new ApiError(404, "Application not found");
     await db.application.delete({ where: { id } });
-    invalidateOrgCache(user.organizationId, ["dashboard", "reports"]);
+    invalidateOrgCache(user.organizationId);
     return json({ ok: true });
   });
