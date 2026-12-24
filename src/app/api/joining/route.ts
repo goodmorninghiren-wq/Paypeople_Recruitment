@@ -1,29 +1,30 @@
 import { db } from "@/lib/db";
 import { handle, json, readJson, recordActivity, requireAuth, requirePermission, str, ApiError } from "@/lib/api";
-import { invalidateOrgCache } from "@/lib/cache";
+import { cachedJsonResponse, invalidateOrgCache } from "@/lib/cache";
 
 export const GET = async (req: Request) =>
   handle(async () => {
     const user = await requireAuth(req);
-    const items = await db.joiningRecord.findMany({
-      where: { organizationId: user.organizationId },
-      include: {
-        candidate: {
-          select: { id: true, candidateCode: true, name: true, email: true, phone: true, dateOfBirth: true, address: true },
-        },
-        job: { select: { id: true, title: true, department: true, designation: true, employmentType: true, location: true } },
-        application: {
-          select: {
-            id: true,
-            stage: true,
-            status: true,
-            employeeTransfers: { orderBy: { createdAt: "desc" }, take: 1 },
+    return cachedJsonResponse(`org:${user.organizationId}:joining:all`, 30, async () => {
+      return db.joiningRecord.findMany({
+        where: { organizationId: user.organizationId },
+        include: {
+          candidate: {
+            select: { id: true, candidateCode: true, name: true, email: true, phone: true, dateOfBirth: true, address: true },
+          },
+          job: { select: { id: true, title: true, department: true, designation: true, employmentType: true, location: true } },
+          application: {
+            select: {
+              id: true,
+              stage: true,
+              status: true,
+              employeeTransfers: { orderBy: { createdAt: "desc" }, take: 1 },
+            },
           },
         },
-      },
-      orderBy: { updatedAt: "desc" },
+        orderBy: { updatedAt: "desc" },
+      });
     });
-    return json(items);
   });
 
 export const POST = async (req: Request) =>
@@ -66,6 +67,6 @@ export const POST = async (req: Request) =>
       title: "Joining formalities initiated",
       actorName: user.name,
     });
-    invalidateOrgCache(user.organizationId, ["dashboard", "reports"]);
+    invalidateOrgCache(user.organizationId, ["joining", "applications", "dashboard", "reports"]);
     return json(record, 201);
   });

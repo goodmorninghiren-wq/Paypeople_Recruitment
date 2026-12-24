@@ -1,11 +1,13 @@
 import { db } from "@/lib/db";
 import { auditLog, handle, json, readJson, requireAuth, requirePermission, str, num } from "@/lib/api";
+import { cachedJsonResponse, invalidateOrgCache } from "@/lib/cache";
 
 export const GET = async (req: Request) =>
   handle(async () => {
     const user = await requireAuth(req);
-    const org = await db.organization.findUnique({ where: { id: user.organizationId } });
-    return json(org);
+    return cachedJsonResponse(`org:${user.organizationId}:meta:organization`, 120, async () => {
+      return db.organization.findUnique({ where: { id: user.organizationId } });
+    });
   });
 
 export const PUT = async (req: Request) =>
@@ -32,5 +34,6 @@ export const PUT = async (req: Request) =>
       entityType: "organization",
       entityId: updated.id,
     });
+    invalidateOrgCache(user.organizationId, ["meta", "dashboard"]);
     return json(updated);
   });

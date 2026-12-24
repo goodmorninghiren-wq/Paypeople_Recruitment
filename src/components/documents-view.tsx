@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, Download, FileText, Trash2, Upload, X } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -15,12 +16,8 @@ import { TableSkeleton } from "@/components/design/skeletons";
 import { apiClient, Candidate, CandidateDocument, DocCategory, SessionUser } from "@/lib/client";
 import type { NavState } from "@/components/app-shell";
 
-export function DocumentsView({ onNavigate }: { user: SessionUser; onNavigate: (nav: NavState) => void }) {
-  const [docs, setDocs] = useState<CandidateDocument[]>([]);
-  const [candidates, setCandidates] = useState<Candidate[]>([]);
-  const [categories, setCategories] = useState<DocCategory[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
+export function DocumentsView({ user, onNavigate }: { user: SessionUser; onNavigate: (nav: NavState) => void }) {
+  const queryClient = useQueryClient();
   const [catFilter, setCatFilter] = useState("all");
   const [open, setOpen] = useState(false);
   const [candidateId, setCandidateId] = useState("");
@@ -29,47 +26,67 @@ export function DocumentsView({ onNavigate }: { user: SessionUser; onNavigate: (
   const [file, setFile] = useState<File | null>(null);
   const [uploading, setUploading] = useState(false);
 
-  async function load() {
-    setLoading(true);
-    setLoadError(null);
-    try {
-      const [d, c, cats] = await Promise.all([
-        apiClient.listDocuments({ category: catFilter === "all" ? undefined : catFilter }),
-        apiClient.listCandidates(),
-        apiClient.listDocumentCategories(),
-      ]);
-      setDocs(d);
-      setCandidates(c);
-      setCategories(cats);
-    } catch (err) {
-      setLoadError(err instanceof Error ? err.message : "Failed to load documents");
-    } finally {
-      setLoading(false);
-    }
-  }
-  useEffect(() => { load(); }, [catFilter]);
+  const docsKey = ["documents", user.organizationId, catFilter] as const;
+
+  const docsQuery = useQuery<CandidateDocument[]>({
+    queryKey: docsKey,
+    queryFn: () => apiClient.listDocuments({ category: catFilter === "all" ? undefined : catFilter }),
+    placeholderData: keepPreviousData,
+    staleTime: 2 * 60_000,
+    gcTime: 15 * 60_000,
+  });
+
+  const categoriesQuery = useQuery<DocCategory[]>({
+    queryKey: ["document-categories", user.organizationId],
+    queryFn: () => apiClient.listDocumentCategories(),
+    staleTime: 5 * 60_000,
+    gcTime: 15 * 60_000,
+  });
+
+  // Lazy-load paginated candidate options only when Upload dialog opens
+  const candidatesQuery = useQuery<Candidate[]>({
+    queryKey: ["candidates-picker", user.organizationId],
+    queryFn: () => apiClient.listCandidatesPage({ page: 1, pageSize: 50 }).then((r) => r.items),
+    enabled: open,
+    staleTime: 2 * 60_000,
+    gcTime: 10 * 60_000,
+  });
+
+  const docs = docsQuery.data ?? [];
+  const categories = categoriesQuery.data ?? [];
+  const candidates = candidatesQuery.data ?? [];
+  const loading = docsQuery.isLoading;
+  const loadError = docsQuery.isError
+    ? docsQuery.error instanceof Error
+      ? docsQuery.error.message
+      : "Failed to load documents"
+    : null;
 
   async function updateStatusInstant(id: string, verificationStatus: "Verified" | "Rejected") {
-    const prev = docs;
-    setDocs((cur) => cur.map((d) => (d.id === id ? { ...d, verificationStatus } : d)));
+    const prev = queryClient.getQueryData<CandidateDocument[]>(docsKey);
+    queryClient.setQueryData<CandidateDocument[]>(docsKey, (cur) =>
+      cur?.map((d) => (d.id === id ? { ...d, verificationStatus } : d))
+    );
     if (verificationStatus === "Verified") toast.success("Document verified");
     else toast.warning("Document marked rejected");
     try {
       await apiClient.updateDocument(id, { verificationStatus });
+      void queryClient.invalidateQueries({ queryKey: ["documents"] });
     } catch (err) {
-      setDocs(prev);
+      if (prev) queryClient.setQueryData(docsKey, prev);
       toast.error(err instanceof Error ? err.message : "Update failed");
     }
   }
 
   async function deleteInstant(id: string) {
-    const prev = docs;
-    setDocs((cur) => cur.filter((d) => d.id !== id));
+    const prev = queryClient.getQueryData<CandidateDocument[]>(docsKey);
+    queryClient.setQueryData<CandidateDocument[]>(docsKey, (cur) => cur?.filter((d) => d.id !== id));
     toast.success("Document deleted");
     try {
       await apiClient.deleteDocument(id);
+      void queryClient.invalidateQueries({ queryKey: ["documents"] });
     } catch (err) {
-      setDocs(prev);
+      if (prev) queryClient.setQueryData(docsKey, prev);
       toast.error(err instanceof Error ? err.message : "Delete failed");
     }
   }
@@ -99,7 +116,7 @@ export function DocumentsView({ onNavigate }: { user: SessionUser; onNavigate: (
       {loading && docs.length === 0 ? (
         <TableSkeleton rows={6} cols={6} />
       ) : loadError && docs.length === 0 ? (
-        <ErrorState title="Could not load documents" message={loadError} onRetry={load} />
+        <ErrorState title="Could not load documents" message={loadError} onRetry={() => docsQuery.refetch()} />
       ) : docs.length === 0 ? (
         <EmptyState
           icon={FileText}
@@ -193,7 +210,7 @@ export function DocumentsView({ onNavigate }: { user: SessionUser; onNavigate: (
                     setOpen(false);
                     setFile(null);
                     setRemarks("");
-                    load();
+                    void queryClient.invalidateQueries({ queryKey: ["documents"] });
                   } catch (err) {
                     toast.error(err instanceof Error ? err.message : "Upload failed");
                   } finally {

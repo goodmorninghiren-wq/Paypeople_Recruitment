@@ -1,7 +1,7 @@
 import { db } from "@/lib/db";
 import { getStorage } from "@/lib/storage";
 import { handle, json, recordActivity, requireAuth, requirePermission, ApiError } from "@/lib/api";
-import { invalidateOrgCache } from "@/lib/cache";
+import { cachedJsonResponse, invalidateOrgCache } from "@/lib/cache";
 
 const ALLOWED_EXTS = new Set(["pdf", "doc", "docx", "png", "jpg", "jpeg", "webp", "txt"]);
 const MAX_BYTES = 10 * 1024 * 1024;
@@ -12,18 +12,19 @@ export const GET = async (req: Request) =>
     const sp = new URL(req.url).searchParams;
     const candidateId = sp.get("candidateId") || "";
     const category = sp.get("category") || "";
-    const docs = await db.candidateDocument.findMany({
-      where: {
-        organizationId: user.organizationId,
-        ...(candidateId ? { candidateId } : {}),
-        ...(category ? { category } : {}),
-      },
-      include: {
-        candidate: { select: { id: true, candidateCode: true, name: true, email: true } },
-      },
-      orderBy: { createdAt: "desc" },
+    return cachedJsonResponse(`org:${user.organizationId}:documents:${candidateId}|${category}`, 30, async () => {
+      return db.candidateDocument.findMany({
+        where: {
+          organizationId: user.organizationId,
+          ...(candidateId ? { candidateId } : {}),
+          ...(category ? { category } : {}),
+        },
+        include: {
+          candidate: { select: { id: true, candidateCode: true, name: true, email: true } },
+        },
+        orderBy: { createdAt: "desc" },
+      });
     });
-    return json(docs);
   });
 
 export const POST = async (req: Request) =>

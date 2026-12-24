@@ -197,7 +197,7 @@ export const PUT = async (req: Request, ctx: { params: Promise<{ id: string }> }
         data: { status: nextStatus, version: updated.version },
       });
     }
-    invalidateOrgCache(user.organizationId, ["dashboard", "reports"]);
+    invalidateOrgCache(user.organizationId, ["offers", "joining", "applications", "dashboard", "reports"]);
 
     return json({
       ...(canSeeComp ? updated : { ...updated, offeredCompensation: "Restricted" }),

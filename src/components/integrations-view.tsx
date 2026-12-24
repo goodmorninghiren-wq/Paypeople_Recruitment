@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   CalendarDays,
   Download,
@@ -36,11 +37,10 @@ export function IntegrationsView({
   initialTab?: string;
   onNavigate: (nav: NavState) => void;
 }) {
+  const queryClient = useQueryClient();
   const normalizedTab = initialTab === "gmail" ? "email" : initialTab === "google_meet" ? "google_calendar" : initialTab;
   const [tab, setTab] = useState(normalizedTab || "email");
-  const [configs, setConfigs] = useState<IntegrationConfig[]>([]);
-  const [transfers, setTransfers] = useState<EmployeeTransfer[]>([]);
-  const [emailLogs, setEmailLogs] = useState<EmailLog[]>([]);
+  const isAdmin = ["ORG_ADMIN", "SUPER_ADMIN"].includes(user.role);
 
   // Email SMTP/IMAP state
   const [smtpEnabled, setSmtpEnabled] = useState(true);
@@ -90,80 +90,110 @@ export function IntegrationsView({
   const [gLastError, setGLastError] = useState("");
   const [gTesting, setGTesting] = useState(false);
   const [gTestMeetUrl, setGTestMeetUrl] = useState("");
-  const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     const next = initialTab === "gmail" ? "email" : initialTab === "google_meet" ? "google_calendar" : initialTab;
     if (next) setTab(next);
   }, [initialTab]);
 
-  async function load() {
-    setLoading(true);
+  const configsQuery = useQuery<IntegrationConfig[]>({
+    queryKey: ["integrations-configs", user.organizationId],
+    queryFn: () => apiClient.listIntegrations(),
+    staleTime: 2 * 60_000,
+    gcTime: 15 * 60_000,
+  });
+  const transfersQuery = useQuery<EmployeeTransfer[]>({
+    queryKey: ["integrations-ems-transfers", user.organizationId],
+    queryFn: () => apiClient.listEmsTransfers(),
+    enabled: tab === "employee_management",
+    staleTime: 2 * 60_000,
+    gcTime: 15 * 60_000,
+  });
+  const emailLogsQuery = useQuery<EmailLog[]>({
+    queryKey: ["integrations-email-logs", user.organizationId],
+    queryFn: () => apiClient.listEmailLogs(),
+    enabled: tab === "email",
+    staleTime: 60_000,
+    gcTime: 15 * 60_000,
+  });
+  const emailCfgQuery = useQuery({
+    queryKey: ["integrations-email-cfg", user.organizationId],
+    queryFn: () => apiClient.getEmailConfig(),
+    enabled: isAdmin && tab === "email",
+    staleTime: 2 * 60_000,
+    gcTime: 15 * 60_000,
+    retry: false,
+  });
+  const googleCfgQuery = useQuery({
+    queryKey: ["integrations-google-cfg", user.organizationId],
+    queryFn: () => apiClient.getGoogleConfig(),
+    enabled: isAdmin && tab === "google_calendar",
+    staleTime: 2 * 60_000,
+    gcTime: 15 * 60_000,
+    retry: false,
+  });
+
+  const configs = configsQuery.data ?? [];
+  const transfers = transfersQuery.data ?? [];
+  const emailLogs = emailLogsQuery.data ?? [];
+  const loading = configsQuery.isLoading;
+
+  useEffect(() => {
+    const ems = configs.find((c) => c.provider === "employee_management");
+    if (!ems) return;
+    setEmsEnabled(ems.enabled);
+    setEmsBaseUrl(ems.baseUrl);
+    setEmsAuthMethod(ems.authMethod || "bearer");
     try {
-      const [cfgs, trs, logs] = await Promise.all([
-        apiClient.listIntegrations(),
-        apiClient.listEmsTransfers(),
-        apiClient.listEmailLogs(),
-      ]);
-      setConfigs(cfgs);
-      setTransfers(trs);
-      setEmailLogs(logs);
+      const s = JSON.parse(ems.settingsJson || "{}");
+      if (s.createEmployeePath) setEmsCreatePath(s.createEmployeePath);
+      if (s.healthPath) setEmsHealthPath(s.healthPath);
+      if (s.fieldMapping) setMapping({ ...DEFAULT_EMS_FIELD_MAPPING, ...s.fieldMapping });
+    } catch {}
+  }, [configs]);
 
-      try {
-        const ec = await apiClient.getEmailConfig();
-        setSmtpEnabled(ec.enabled);
-        setSmtpEmail(ec.email);
-        setSmtpFromName(ec.fromName);
-        setImapHost(ec.imapHost);
-        setImapPort(ec.imapPort);
-        setSmtpHost(ec.smtpHost);
-        setSmtpPort(ec.smtpPort);
-        setSmtpSecure(ec.secure);
-        setSmtpStatus(ec.connectionStatus);
-        setSmtpLastSync(ec.lastSyncAt || null);
-        setSmtpLastError(ec.lastError);
-        setSmtpHasSecret(ec.hasSecret);
-        setSmtpMasked(ec.maskedSecret);
-        setTestTo((prev) => prev || ec.email);
-      } catch {
-        // non-admin roles cannot fetch integration secrets
-      }
+  useEffect(() => {
+    const ec = emailCfgQuery.data;
+    if (!ec) return;
+    setSmtpEnabled(ec.enabled);
+    setSmtpEmail(ec.email);
+    setSmtpFromName(ec.fromName);
+    setImapHost(ec.imapHost);
+    setImapPort(ec.imapPort);
+    setSmtpHost(ec.smtpHost);
+    setSmtpPort(ec.smtpPort);
+    setSmtpSecure(ec.secure);
+    setSmtpStatus(ec.connectionStatus);
+    setSmtpLastSync(ec.lastSyncAt || null);
+    setSmtpLastError(ec.lastError);
+    setSmtpHasSecret(ec.hasSecret);
+    setSmtpMasked(ec.maskedSecret);
+    setTestTo((prev) => prev || ec.email);
+  }, [emailCfgQuery.data]);
 
-      const ems = cfgs.find((c) => c.provider === "employee_management");
-      if (ems) {
-        setEmsEnabled(ems.enabled);
-        setEmsBaseUrl(ems.baseUrl);
-        setEmsAuthMethod(ems.authMethod || "bearer");
-        try {
-          const s = JSON.parse(ems.settingsJson || "{}");
-          if (s.createEmployeePath) setEmsCreatePath(s.createEmployeePath);
-          if (s.healthPath) setEmsHealthPath(s.healthPath);
-          if (s.fieldMapping) setMapping({ ...DEFAULT_EMS_FIELD_MAPPING, ...s.fieldMapping });
-        } catch {}
-      }
+  useEffect(() => {
+    const gc = googleCfgQuery.data;
+    if (!gc) return;
+    setGClientId(gc.clientId);
+    setGRedirect(gc.redirectUri || "http://localhost:3000/");
+    setGServiceAccount(gc.serviceAccountEmail);
+    setGAltClientId(gc.altClientId);
+    setGHasSecret(gc.hasClientSecret);
+    setGMaskedSecret(gc.maskedClientSecret);
+    setGAuthorized(gc.isAuthorized);
+    setGConnectedEmail(gc.connectedEmail);
+    setGStatus(gc.connectionStatus);
+    setGLastSync(gc.lastSyncAt || null);
+    setGLastError(gc.lastError);
+  }, [googleCfgQuery.data]);
 
-      try {
-        const gc = await apiClient.getGoogleConfig();
-        setGClientId(gc.clientId);
-        setGRedirect(gc.redirectUri || "http://localhost:3000/");
-        setGServiceAccount(gc.serviceAccountEmail);
-        setGAltClientId(gc.altClientId);
-        setGHasSecret(gc.hasClientSecret);
-        setGMaskedSecret(gc.maskedClientSecret);
-        setGAuthorized(gc.isAuthorized);
-        setGConnectedEmail(gc.connectedEmail);
-        setGStatus(gc.connectionStatus);
-        setGLastSync(gc.lastSyncAt || null);
-        setGLastError(gc.lastError);
-      } catch {
-        // non-admin roles cannot fetch OAuth secrets
-      }
-    } finally {
-      setLoading(false);
-    }
+  function load() {
+    void queryClient.invalidateQueries({ queryKey: ["integrations-configs"] });
+    void queryClient.invalidateQueries({ queryKey: ["integrations-ems-transfers"] });
+    void queryClient.invalidateQueries({ queryKey: ["integrations-email-logs"] });
+    void queryClient.invalidateQueries({ queryKey: ["integrations-email-cfg"] });
+    void queryClient.invalidateQueries({ queryKey: ["integrations-google-cfg"] });
   }
-
-  useEffect(() => { load(); }, []);
 
   async function toggleRevealPassword() {
     if (showPass) {
@@ -219,7 +249,6 @@ export function IntegrationsView({
   }
 
   const emsCfg = configs.find((c) => c.provider === "employee_management");
-  const isAdmin = ["ORG_ADMIN", "SUPER_ADMIN"].includes(user.role);
 
   if (loading && configs.length === 0) {
     return <FormSkeleton />;

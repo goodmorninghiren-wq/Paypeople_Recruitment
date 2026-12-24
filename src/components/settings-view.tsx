@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowDown, ArrowUp, Check, Pencil, Plus, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -38,17 +39,10 @@ export function SettingsView({
   onUserChange: (u: SessionUser) => void;
   initialTab?: string;
 }) {
+  const queryClient = useQueryClient();
   const [tab, setTab] = useState(initialTab);
-  const [org, setOrg] = useState<Organization | null>(null);
-  const [users, setUsers] = useState<OrgUser[]>([]);
-  const [stages, setStages] = useState<PipelineStageConfig[]>([]);
-  const [templates, setTemplates] = useState<EmailTemplate[]>([]);
-  const [fbTemplates, setFbTemplates] = useState<FeedbackTemplate[]>([]);
-  const [checklist, setChecklist] = useState<ChecklistItem[]>([]);
-  const [docCats, setDocCats] = useState<DocCategory[]>([]);
-  const [notifSettings, setNotifSettings] = useState<NotificationSetting[]>([]);
-  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [orgDraft, setOrgDraft] = useState<Organization | null>(null);
+  const [emailDrafts, setEmailDrafts] = useState<Record<string, { subject: string; body: string }>>({});
 
   const [newUser, setNewUser] = useState({ name: "", email: "", role: "RECRUITER", department: "", password: "" });
   const [newStage, setNewStage] = useState("");
@@ -61,35 +55,91 @@ export function SettingsView({
 
   useEffect(() => { setTab(initialTab); }, [initialTab]);
 
-  async function load() {
-    setLoading(true);
-    try {
-      const [o, u, s, t, ft, c, dc, ns] = await Promise.all([
-        apiClient.getOrganization(),
-        apiClient.listUsers(),
-        apiClient.listPipelineStages(),
-        apiClient.listEmailTemplates(),
-        apiClient.listFeedbackTemplates(),
-        apiClient.listJoiningChecklist(),
-        apiClient.listDocumentCategories(),
-        apiClient.listNotificationSettings(),
-      ]);
-      setOrg(o);
-      setUsers(u);
-      setStages(s);
-      setTemplates(t);
-      setFbTemplates(ft);
-      setChecklist(c);
-      setDocCats(dc);
-      setNotifSettings(ns);
-      apiClient.listAuditLogs().then(setAuditLogs).catch(() => {});
-    } finally {
-      setLoading(false);
-    }
-  }
-  useEffect(() => { load(); }, []);
+  const orgQuery = useQuery<Organization>({
+    queryKey: ["meta", "organization", user.organizationId],
+    queryFn: () => apiClient.getOrganization(),
+    staleTime: 5 * 60_000,
+    gcTime: 15 * 60_000,
+  });
+  const usersQuery = useQuery<OrgUser[]>({
+    queryKey: ["org-users", user.organizationId],
+    queryFn: () => apiClient.listUsers(),
+    enabled: tab === "users",
+    staleTime: 5 * 60_000,
+    gcTime: 15 * 60_000,
+  });
+  const stagesQuery = useQuery<PipelineStageConfig[]>({
+    queryKey: ["pipeline-stages", user.organizationId],
+    queryFn: () => apiClient.listPipelineStages(),
+    enabled: tab === "pipeline",
+    staleTime: 5 * 60_000,
+    gcTime: 15 * 60_000,
+  });
+  const emailTplsQuery = useQuery<EmailTemplate[]>({
+    queryKey: ["meta", "email-templates", user.organizationId],
+    queryFn: () => apiClient.listEmailTemplates(),
+    enabled: tab === "email_templates",
+    staleTime: 5 * 60_000,
+    gcTime: 15 * 60_000,
+  });
+  const fbTplsQuery = useQuery<FeedbackTemplate[]>({
+    queryKey: ["meta", "feedback-templates", user.organizationId],
+    queryFn: () => apiClient.listFeedbackTemplates(),
+    enabled: tab === "interview_templates",
+    staleTime: 5 * 60_000,
+    gcTime: 15 * 60_000,
+  });
+  const checklistQuery = useQuery<ChecklistItem[]>({
+    queryKey: ["meta", "joining-checklist", user.organizationId],
+    queryFn: () => apiClient.listJoiningChecklist(),
+    enabled: tab === "checklist",
+    staleTime: 5 * 60_000,
+    gcTime: 15 * 60_000,
+  });
+  const docCatsQuery = useQuery<DocCategory[]>({
+    queryKey: ["document-categories", user.organizationId],
+    queryFn: () => apiClient.listDocumentCategories(),
+    enabled: tab === "doc_categories",
+    staleTime: 5 * 60_000,
+    gcTime: 15 * 60_000,
+  });
+  const notifSettingsQuery = useQuery<NotificationSetting[]>({
+    queryKey: ["meta", "notification-settings", user.organizationId],
+    queryFn: () => apiClient.listNotificationSettings(),
+    enabled: tab === "notifications",
+    staleTime: 2 * 60_000,
+    gcTime: 15 * 60_000,
+  });
+  const auditLogsQuery = useQuery<AuditLogEntry[]>({
+    queryKey: ["meta", "audit-logs", user.organizationId],
+    queryFn: () => apiClient.listAuditLogs(),
+    enabled: tab === "notifications",
+    staleTime: 60_000,
+    gcTime: 10 * 60_000,
+  });
 
-  if (loading && !org) {
+  const org = orgDraft ?? orgQuery.data ?? null;
+  const users = usersQuery.data ?? [];
+  const stages = stagesQuery.data ?? [];
+  const templates = emailTplsQuery.data ?? [];
+  const fbTemplates = fbTplsQuery.data ?? [];
+  const checklist = checklistQuery.data ?? [];
+  const docCats = docCatsQuery.data ?? [];
+  const notifSettings = notifSettingsQuery.data ?? [];
+  const auditLogs = auditLogsQuery.data ?? [];
+
+  const setOrg = (next: Organization) => setOrgDraft(next);
+  const setStages = (next: PipelineStageConfig[]) =>
+    queryClient.setQueryData(["pipeline-stages", user.organizationId], next);
+
+  function load() {
+    void queryClient.invalidateQueries({ queryKey: ["meta"] });
+    void queryClient.invalidateQueries({ queryKey: ["org-users"] });
+    void queryClient.invalidateQueries({ queryKey: ["pipeline-stages"] });
+    void queryClient.invalidateQueries({ queryKey: ["document-categories"] });
+  }
+
+  if (orgQuery.isLoading && !org) {
     return <FormSkeleton />;
   }
 
@@ -391,7 +441,9 @@ export function SettingsView({
         </TabsContent>
 
         <TabsContent value="email_templates" className="space-y-3">
-          {templates.map((t) => (
+          {templates.map((t) => {
+            const draft = emailDrafts[t.id] ?? { subject: t.subject, body: t.body };
+            return (
             <Card key={t.id}>
               <CardHeader className="pb-2">
                 <CardTitle className="text-sm">{t.name}</CardTitle>
@@ -399,18 +451,19 @@ export function SettingsView({
               </CardHeader>
               <CardContent className="space-y-2">
                 <Input
-                  value={t.subject}
-                  onChange={(e) => setTemplates((prev) => prev.map((x) => (x.id === t.id ? { ...x, subject: e.target.value } : x)))}
+                  value={draft.subject}
+                  onChange={(e) => setEmailDrafts((prev) => ({ ...prev, [t.id]: { ...draft, subject: e.target.value } }))}
                 />
                 <Textarea
                   rows={4}
-                  value={t.body}
-                  onChange={(e) => setTemplates((prev) => prev.map((x) => (x.id === t.id ? { ...x, body: e.target.value } : x)))}
+                  value={draft.body}
+                  onChange={(e) => setEmailDrafts((prev) => ({ ...prev, [t.id]: { ...draft, body: e.target.value } }))}
                 />
                 <Button
                   size="sm"
                   onClick={async () => {
-                    await apiClient.updateEmailTemplate({ id: t.id, subject: t.subject, body: t.body });
+                    await apiClient.updateEmailTemplate({ id: t.id, subject: draft.subject, body: draft.body });
+                    void queryClient.invalidateQueries({ queryKey: ["meta", "email-templates"] });
                     toast.success(`Saved "${t.name}"`);
                   }}
                 >
@@ -418,7 +471,7 @@ export function SettingsView({
                 </Button>
               </CardContent>
             </Card>
-          ))}
+          );})}
         </TabsContent>
 
         <TabsContent value="interview_templates" className="grid gap-3 md:grid-cols-3">

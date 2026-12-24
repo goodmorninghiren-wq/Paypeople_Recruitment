@@ -1,17 +1,18 @@
 import { db } from "@/lib/db";
 import { decryptSecret, encryptSecret, maskSecret } from "@/lib/crypto";
 import { auditLog, handle, json, readJson, requireAuth, requirePermission, str, ApiError } from "@/lib/api";
+import { cachedJsonResponse, invalidateOrgCache } from "@/lib/cache";
 
 export const GET = async (req: Request) =>
   handle(async () => {
     const user = await requireAuth(req);
-    const configs = await db.integrationConfig.findMany({
-      where: { organizationId: user.organizationId },
-      orderBy: { provider: "asc" },
-    });
-    // NEVER return raw secrets to frontend — mask only!
-    return json(
-      configs.map((c) => {
+    return cachedJsonResponse(`org:${user.organizationId}:integrations:configs`, 60, async () => {
+      const configs = await db.integrationConfig.findMany({
+        where: { organizationId: user.organizationId },
+        orderBy: { provider: "asc" },
+      });
+      // NEVER return raw secrets to frontend — mask only!
+      return configs.map((c) => {
         const decrypted = decryptSecret(c.encryptedSecret);
         return {
           id: c.id,
@@ -29,8 +30,8 @@ export const GET = async (req: Request) =>
           lastError: c.lastError,
           updatedAt: c.updatedAt,
         };
-      })
-    );
+      });
+    });
   });
 
 export const PUT = async (req: Request) =>
@@ -89,6 +90,7 @@ export const PUT = async (req: Request) =>
       details: { enabled: updated.enabled, baseUrl: updated.baseUrl },
     });
 
+    invalidateOrgCache(user.organizationId, ["integrations", "developer"]);
     return json({
       ...updated,
       encryptedSecret: undefined,

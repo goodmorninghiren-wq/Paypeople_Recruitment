@@ -1,14 +1,16 @@
 import { db } from "@/lib/db";
 import { handle, json, readJson, requireAuth, requirePermission, str, ApiError } from "@/lib/api";
+import { cachedJsonResponse, invalidateOrgCache } from "@/lib/cache";
 
 export const GET = async (req: Request) =>
   handle(async () => {
     const user = await requireAuth(req);
-    const items = await db.feedbackTemplate.findMany({
-      where: { organizationId: user.organizationId },
-      orderBy: { interviewType: "asc" },
+    return cachedJsonResponse(`org:${user.organizationId}:meta:feedback_templates`, 120, async () => {
+      return db.feedbackTemplate.findMany({
+        where: { organizationId: user.organizationId },
+        orderBy: { interviewType: "asc" },
+      });
     });
-    return json(items);
   });
 
 export const POST = async (req: Request) =>
@@ -25,5 +27,6 @@ export const POST = async (req: Request) =>
         fieldsJson: JSON.stringify(Array.isArray(body.fields) ? body.fields : []),
       },
     });
+    invalidateOrgCache(user.organizationId, ["meta"]);
     return json(item, 201);
   });

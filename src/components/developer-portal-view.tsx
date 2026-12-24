@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Activity,
   Bot,
@@ -39,7 +40,6 @@ async function devFetch<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
     ...init,
     headers: init?.body ? { "Content-Type": "application/json", ...init.headers } : init?.headers,
-    cache: "no-store",
   });
   const data = await res.json();
   if (!res.ok) throw new Error(data?.error || `Request failed (${res.status})`);
@@ -53,27 +53,9 @@ export function DeveloperPortalView({
   user: SessionUser;
   onNavigate: (nav: NavState) => void;
 }) {
+  const queryClient = useQueryClient();
   const isAdmin = ["ORG_ADMIN", "SUPER_ADMIN"].includes(user.role);
   const [tab, setTab] = useState("overview");
-  const [overview, setOverview] = useState<{
-    stats: Record<string, number>;
-    integrations: { provider: string; enabled: boolean; connectionStatus: string; lastSyncAt?: string }[];
-    recentLogs: { id: string; channel: string; method: string; path: string; statusCode: number; durationMs: number; callingApp: string; createdAt: string }[];
-  } | null>(null);
-  const [apiKeys, setApiKeys] = useState<{
-    id: string; name: string; keyPrefix: string; connectedApp: string; scopesJson: string;
-    status: string; createdByName: string; createdAt: string; lastUsedAt?: string | null; expiresAt?: string | null;
-  }[]>([]);
-  const [webhooks, setWebhooks] = useState<{
-    id: string; name: string; url: string; eventsJson: string; authMethod: string;
-    isActive: boolean; _count: { deliveries: number };
-  }[]>([]);
-  const [deliveries, setDeliveries] = useState<{
-    id: string; eventName: string; status: string; httpStatus?: number | null;
-    attempts: number; errorMessage: string; createdAt: string; endpoint: { name: string; url: string };
-  }[]>([]);
-  const [templates, setTemplates] = useState<{ id: string; name: string; event: string; description: string; workflow: Record<string, unknown> }[]>([]);
-  const [logs, setLogs] = useState<{ id: string; channel: string; direction: string; method: string; path: string; statusCode: number; durationMs: number; callingApp: string; summary: string; errorMessage: string; createdAt: string }[]>([]);
   const [logChannel, setLogChannel] = useState("all");
   const [logStatus, setLogStatus] = useState("all");
 
@@ -108,47 +90,117 @@ export function DeveloperPortalView({
   const [claudePrompt, setClaudePrompt] = useState("");
   const [claudeResult, setClaudeResult] = useState("");
   const [claudeBusy, setClaudeBusy] = useState(false);
-  const [loading, setLoading] = useState(true);
 
-  async function loadAll() {
-    if (!isAdmin) return;
-    setLoading(true);
-    try {
-      const [ov, ks, whs, dels, tpls, lgs, cl] = await Promise.all([
-        devFetch<typeof overview>("/api/developer/overview"),
-        devFetch<typeof apiKeys>("/api/developer/api-keys"),
-        devFetch<typeof webhooks>("/api/developer/webhooks"),
-        devFetch<typeof deliveries>("/api/developer/webhooks/deliveries"),
-        devFetch<typeof templates>("/api/developer/n8n-templates"),
-        devFetch<typeof logs>(`/api/developer/logs?${new URLSearchParams({ ...(logChannel !== "all" ? { channel: logChannel } : {}), ...(logStatus !== "all" ? { status: logStatus } : {}) })}`),
-        devFetch<{
-          enabled: boolean; hasApiKey: boolean; maskedApiKey: string; model: string;
-          maxTokens: number; connectionStatus: string; logs: typeof claudeLogs;
-        }>("/api/developer/claude"),
-      ]);
-      setOverview(ov);
-      setApiKeys(ks);
-      setWebhooks(whs);
-      setDeliveries(dels);
-      setTemplates(tpls);
-      setLogs(lgs);
-      setClaudeEnabled(cl.enabled);
-      setClaudeHasKey(cl.hasApiKey);
-      setClaudeMasked(cl.maskedApiKey);
-      setClaudeModel(cl.model);
-      setClaudeMaxTokens(cl.maxTokens);
-      setClaudeStatus(cl.connectionStatus);
-      setClaudeLogs(cl.logs);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to load developer portal");
-    } finally {
-      setLoading(false);
-    }
-  }
+  type DevOverview = {
+    stats: Record<string, number>;
+    integrations: { provider: string; enabled: boolean; connectionStatus: string; lastSyncAt?: string }[];
+    recentLogs: { id: string; channel: string; method: string; path: string; statusCode: number; durationMs: number; callingApp: string; createdAt: string }[];
+  };
+  type ApiKeyRow = {
+    id: string; name: string; keyPrefix: string; connectedApp: string; scopesJson: string;
+    status: string; createdByName: string; createdAt: string; lastUsedAt?: string | null; expiresAt?: string | null;
+  };
+  type WebhookRow = {
+    id: string; name: string; url: string; eventsJson: string; authMethod: string;
+    isActive: boolean; _count: { deliveries: number };
+  };
+  type DeliveryRow = {
+    id: string; eventName: string; status: string; httpStatus?: number | null;
+    attempts: number; errorMessage: string; createdAt: string; endpoint: { name: string; url: string };
+  };
+  type N8nTemplateRow = { id: string; name: string; event: string; description: string; workflow: Record<string, unknown> };
+  type LogRow = { id: string; channel: string; direction: string; method: string; path: string; statusCode: number; durationMs: number; callingApp: string; summary: string; errorMessage: string; createdAt: string };
+  type ClaudeCfg = {
+    enabled: boolean; hasApiKey: boolean; maskedApiKey: string; model: string;
+    maxTokens: number; connectionStatus: string; logs: typeof claudeLogs;
+  };
+
+  const overviewQuery = useQuery<DevOverview>({
+    queryKey: ["dev-overview", user.organizationId],
+    queryFn: () => devFetch<DevOverview>("/api/developer/overview"),
+    enabled: isAdmin && (tab === "overview" || tab === "apps"),
+    staleTime: 60_000,
+    gcTime: 15 * 60_000,
+  });
+  const keysQuery = useQuery<ApiKeyRow[]>({
+    queryKey: ["dev-keys", user.organizationId],
+    queryFn: () => devFetch<ApiKeyRow[]>("/api/developer/api-keys"),
+    enabled: isAdmin && tab === "api_keys",
+    staleTime: 2 * 60_000,
+    gcTime: 15 * 60_000,
+  });
+  const webhooksQuery = useQuery<WebhookRow[]>({
+    queryKey: ["dev-webhooks", user.organizationId],
+    queryFn: () => devFetch<WebhookRow[]>("/api/developer/webhooks"),
+    enabled: isAdmin && tab === "webhooks",
+    staleTime: 2 * 60_000,
+    gcTime: 15 * 60_000,
+  });
+  const deliveriesQuery = useQuery<DeliveryRow[]>({
+    queryKey: ["dev-deliveries", user.organizationId],
+    queryFn: () => devFetch<DeliveryRow[]>("/api/developer/webhooks/deliveries"),
+    enabled: isAdmin && tab === "webhooks",
+    staleTime: 60_000,
+    gcTime: 15 * 60_000,
+  });
+  const templatesQuery = useQuery<N8nTemplateRow[]>({
+    queryKey: ["dev-n8n-templates", user.organizationId],
+    queryFn: () => devFetch<N8nTemplateRow[]>("/api/developer/n8n-templates"),
+    enabled: isAdmin && tab === "n8n",
+    staleTime: 5 * 60_000,
+    gcTime: 15 * 60_000,
+  });
+  const logsQuery = useQuery<LogRow[]>({
+    queryKey: ["dev-logs", user.organizationId, logChannel, logStatus],
+    queryFn: () =>
+      devFetch<LogRow[]>(
+        `/api/developer/logs?${new URLSearchParams({
+          ...(logChannel !== "all" ? { channel: logChannel } : {}),
+          ...(logStatus !== "all" ? { status: logStatus } : {}),
+        })}`
+      ),
+    enabled: isAdmin && tab === "logs",
+    placeholderData: keepPreviousData,
+    staleTime: 30_000,
+    gcTime: 15 * 60_000,
+  });
+  const claudeQuery = useQuery<ClaudeCfg>({
+    queryKey: ["dev-claude", user.organizationId],
+    queryFn: () => devFetch<ClaudeCfg>("/api/developer/claude"),
+    enabled: isAdmin && tab === "claude",
+    staleTime: 2 * 60_000,
+    gcTime: 15 * 60_000,
+  });
 
   useEffect(() => {
-    loadAll();
-  }, [logChannel, logStatus]);
+    const cl = claudeQuery.data;
+    if (!cl) return;
+    setClaudeEnabled(cl.enabled);
+    setClaudeHasKey(cl.hasApiKey);
+    setClaudeMasked(cl.maskedApiKey);
+    setClaudeModel(cl.model);
+    setClaudeMaxTokens(cl.maxTokens);
+    setClaudeStatus(cl.connectionStatus);
+    setClaudeLogs(cl.logs);
+  }, [claudeQuery.data]);
+
+  const overview = overviewQuery.data ?? null;
+  const apiKeys = keysQuery.data ?? [];
+  const webhooks = webhooksQuery.data ?? [];
+  const deliveries = deliveriesQuery.data ?? [];
+  const templates = templatesQuery.data ?? [];
+  const logs = logsQuery.data ?? [];
+  const loading = overviewQuery.isFetching || keysQuery.isFetching || webhooksQuery.isFetching || logsQuery.isFetching;
+
+  function loadAll() {
+    void queryClient.invalidateQueries({ queryKey: ["dev-overview"] });
+    void queryClient.invalidateQueries({ queryKey: ["dev-keys"] });
+    void queryClient.invalidateQueries({ queryKey: ["dev-webhooks"] });
+    void queryClient.invalidateQueries({ queryKey: ["dev-deliveries"] });
+    void queryClient.invalidateQueries({ queryKey: ["dev-n8n-templates"] });
+    void queryClient.invalidateQueries({ queryKey: ["dev-logs"] });
+    void queryClient.invalidateQueries({ queryKey: ["dev-claude"] });
+  }
 
   if (!isAdmin) {
     return (
@@ -160,7 +212,7 @@ export function DeveloperPortalView({
     );
   }
 
-  if (loading && !overview) {
+  if (overviewQuery.isLoading && !overview && tab === "overview") {
     return <DashboardSkeleton />;
   }
 

@@ -2,6 +2,7 @@
 
 import dynamic from "next/dynamic";
 import { useEffect, useRef, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { motion } from "framer-motion";
 import { useTheme } from "next-themes";
 import {
@@ -330,6 +331,7 @@ export function AppShell({
   onUserChange: (user: SessionUser) => void;
   onLogout: () => void;
 }) {
+  const queryClient = useQueryClient();
   const { theme, setTheme } = useTheme();
   const [nav, setNav] = useState<NavState>(initialNav || { view: "dashboard" });
   const [collapsed, setCollapsed] = useState(false);
@@ -338,9 +340,19 @@ export function AppShell({
   const [logoutBusy, setLogoutBusy] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
-  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
-  const [unread, setUnread] = useState(0);
   const gPressedRef = useRef<number>(0);
+
+  const notifKey = ["notifications", user.organizationId, user.id] as const;
+  const notifQuery = useQuery<{ items: NotificationItem[]; unread: number }>({
+    queryKey: notifKey,
+    queryFn: () => apiClient.listNotifications(),
+    staleTime: 30_000,
+    gcTime: 10 * 60_000,
+    refetchInterval: 60_000,
+    refetchIntervalInBackground: false,
+  });
+  const notifications = notifQuery.data?.items ?? [];
+  const unread = notifQuery.data?.unread ?? 0;
 
   useEffect(() => {
     try {
@@ -384,19 +396,9 @@ export function AppShell({
     return () => window.removeEventListener("popstate", onPopState);
   }, []);
 
-  async function refreshNotifications() {
-    try {
-      const data = await apiClient.listNotifications();
-      setNotifications(data.items);
-      setUnread(data.unread);
-    } catch {}
+  function refreshNotifications() {
+    void queryClient.invalidateQueries({ queryKey: notifKey });
   }
-
-  useEffect(() => {
-    refreshNotifications();
-    const t = setInterval(refreshNotifications, 60_000);
-    return () => clearInterval(t);
-  }, []);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {

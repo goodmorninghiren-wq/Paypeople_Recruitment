@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { BarChart3, Download, Printer } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -29,34 +30,32 @@ const REPORT_TYPES = [
   { key: "recruitment_cost", label: "Recruitment Cost Report" },
 ];
 
-export function ReportsView({ initialTab = "position_wise" }: { user: SessionUser; initialTab?: string }) {
+export function ReportsView({ user, initialTab = "position_wise" }: { user: SessionUser; initialTab?: string }) {
   const defaultType = REPORT_TYPES.some((r) => r.key === initialTab) ? initialTab : "position_wise";
   const [type, setType] = useState(defaultType);
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
-  const [report, setReport] = useState<ReportData | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     if (REPORT_TYPES.some((r) => r.key === initialTab)) setType(initialTab);
   }, [initialTab]);
 
-  async function loadReport() {
-    setLoading(true);
-    setError(null);
-    try {
-      setReport(await apiClient.getReport(type, { from: from || undefined, to: to || undefined }));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to generate report");
-    } finally {
-      setLoading(false);
-    }
-  }
+  const reportQuery = useQuery<ReportData>({
+    queryKey: ["report", user.organizationId, type, from, to],
+    queryFn: () => apiClient.getReport(type, { from: from || undefined, to: to || undefined }),
+    placeholderData: keepPreviousData,
+    staleTime: 2 * 60_000,
+    gcTime: 15 * 60_000,
+  });
 
-  useEffect(() => {
-    loadReport();
-  }, [type, from, to]);
+  const report = reportQuery.data ?? null;
+  const loading = reportQuery.isLoading;
+  const updating = reportQuery.isFetching;
+  const error = reportQuery.isError
+    ? reportQuery.error instanceof Error
+      ? reportQuery.error.message
+      : "Failed to generate report"
+    : null;
 
   const dl = (format: "csv" | "xls") => {
     const sp = new URLSearchParams({ type, format });
@@ -93,7 +92,7 @@ export function ReportsView({ initialTab = "position_wise" }: { user: SessionUse
       {loading && !report ? (
         <TableSkeleton rows={7} cols={5} />
       ) : error && !report ? (
-        <ErrorState title="Could not load report" message={error} onRetry={loadReport} />
+        <ErrorState title="Could not load report" message={error} onRetry={() => reportQuery.refetch()} />
       ) : report && report.rows.length === 0 ? (
         <EmptyState
           icon={BarChart3}
@@ -105,7 +104,7 @@ export function ReportsView({ initialTab = "position_wise" }: { user: SessionUse
           <CardHeader className="pb-2">
             <CardTitle className="text-sm">{report?.title || "Report"}</CardTitle>
             <CardDescription className="text-xs">
-              {report?.totalRows ?? 0} row(s){loading ? " · Updating…" : ""}
+              {report?.totalRows ?? 0} row(s){updating ? " · Updating…" : ""}
             </CardDescription>
           </CardHeader>
           <CardContent className="overflow-x-auto p-0">

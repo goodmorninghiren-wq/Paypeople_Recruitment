@@ -243,7 +243,13 @@ export type CacheDomain =
   | "feedback"
   | "assessment_templates"
   | "assessment_assignments"
-  | "assessment_evaluations";
+  | "assessment_evaluations"
+  | "offers"
+  | "joining"
+  | "documents"
+  | "integrations"
+  | "notifications"
+  | "developer";
 
 /** Convenient org-scoped invalidation called after mutations (candidates, jobs, applications, interviews, offers, joining). */
 export function invalidateOrgCache(organizationId: string, domains?: CacheDomain[]): void {

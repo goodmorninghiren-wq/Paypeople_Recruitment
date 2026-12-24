@@ -4,25 +4,27 @@ import { renderTemplate, sendOrLogEmail } from "@/lib/email";
 import { buildExecutiveLetterPdf } from "@/lib/letter-pdf";
 import { safeFileName } from "@/lib/export";
 import { auditLog, handle, json, readJson, recordActivity, requireAuth, requirePermission, str, ApiError } from "@/lib/api";
-import { invalidateOrgCache } from "@/lib/cache";
+import { cachedJsonResponse, invalidateOrgCache } from "@/lib/cache";
 import { emitWebhookEvent } from "@/lib/webhooks";
 
 export const GET = async (req: Request) =>
   handle(async () => {
     const user = await requireAuth(req);
     const canSeeComp = hasPermission(user.role, "view_confidential");
-    const offers = await db.offer.findMany({
-      where: { organizationId: user.organizationId },
-      include: {
-        candidate: { select: { id: true, name: true, email: true, phone: true } },
-        job: { select: { id: true, title: true, department: true, location: true } },
-        template: { select: { id: true, name: true } },
-      },
-      orderBy: [{ createdAt: "desc" }, { version: "desc" }],
+    const cacheKey = `org:${user.organizationId}:offers:${canSeeComp ? "full" : "masked"}`;
+
+    return cachedJsonResponse(cacheKey, 30, async () => {
+      const offers = await db.offer.findMany({
+        where: { organizationId: user.organizationId },
+        include: {
+          candidate: { select: { id: true, name: true, email: true, phone: true } },
+          job: { select: { id: true, title: true, department: true, location: true } },
+          template: { select: { id: true, name: true } },
+        },
+        orderBy: [{ createdAt: "desc" }, { version: "desc" }],
+      });
+      return canSeeComp ? offers : offers.map((o) => ({ ...o, offeredCompensation: "Restricted" }));
     });
-    return json(
-      canSeeComp ? offers : offers.map((o) => ({ ...o, offeredCompensation: "Restricted" }))
-    );
   });
 
 export const POST = async (req: Request) =>
@@ -187,7 +189,7 @@ export const POST = async (req: Request) =>
       resourceId: offer.id,
       data: { applicationId, version: offer.version, status: offer.status },
     });
-    invalidateOrgCache(user.organizationId, ["dashboard", "reports"]);
+    invalidateOrgCache(user.organizationId, ["offers", "applications", "dashboard", "reports"]);
 
     const canSeeComp = hasPermission(user.role, "view_confidential");
     return json(

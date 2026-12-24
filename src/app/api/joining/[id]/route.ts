@@ -119,6 +119,6 @@ export const PUT = async (req: Request, ctx: { params: Promise<{ id: string }> }
       title: `Joining updated: ${nextStatus}`,
       actorName: user.name,
     });
-    invalidateOrgCache(user.organizationId, ["dashboard", "reports"]);
+    invalidateOrgCache(user.organizationId, ["joining", "applications", "dashboard", "reports"]);
     return json(updated);
   });

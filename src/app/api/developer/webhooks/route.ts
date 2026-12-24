@@ -1,21 +1,23 @@
 import { db } from "@/lib/db";
 import { encryptWebhookSecret, generateWebhookSecret, validateWebhookUrl } from "@/lib/webhooks";
 import { auditLog, handle, json, readJson, requirePermission, str, num, ApiError } from "@/lib/api";
+import { cachedJsonResponse, invalidateOrgCache } from "@/lib/cache";
 
 export const GET = async (req: Request) =>
   handle(async () => {
     const user = await requirePermission(req, "manage_integrations");
-    const endpoints = await db.webhookEndpoint.findMany({
-      where: { organizationId: user.organizationId },
-      select: {
-        id: true, name: true, description: true, url: true, eventsJson: true,
-        authMethod: true, isActive: true, maxRetries: true, timeoutMs: true,
-        createdByName: true, createdAt: true, updatedAt: true,
-        _count: { select: { deliveries: true } },
-      },
-      orderBy: { createdAt: "desc" },
+    return cachedJsonResponse(`org:${user.organizationId}:developer:webhooks`, 60, async () => {
+      return db.webhookEndpoint.findMany({
+        where: { organizationId: user.organizationId },
+        select: {
+          id: true, name: true, description: true, url: true, eventsJson: true,
+          authMethod: true, isActive: true, maxRetries: true, timeoutMs: true,
+          createdByName: true, createdAt: true, updatedAt: true,
+          _count: { select: { deliveries: true } },
+        },
+        orderBy: { createdAt: "desc" },
+      });
     });
-    return json(endpoints);
   });
 
 export const POST = async (req: Request) =>
@@ -60,6 +62,7 @@ export const POST = async (req: Request) =>
     });
 
     // Signing secret shown ONCE at creation
+    invalidateOrgCache(user.organizationId, ["developer"]);
     return json({ ...created, signingSecret }, 201);
   });
 
@@ -74,6 +77,7 @@ export const PUT = async (req: Request) =>
     if (body.action === "rotate_secret") {
       const signingSecret = generateWebhookSecret();
       await db.webhookEndpoint.update({ where: { id }, data: { encryptedSecret: encryptWebhookSecret(signingSecret) } });
+      invalidateOrgCache(user.organizationId, ["developer"]);
       return json({ ok: true, signingSecret });
     }
 
@@ -84,6 +88,7 @@ export const PUT = async (req: Request) =>
         eventsJson: Array.isArray(body.events) ? JSON.stringify(body.events) : existing.eventsJson,
       },
     });
+    invalidateOrgCache(user.organizationId, ["developer"]);
     return json({ ok: true, isActive: updated.isActive });
   });
 
@@ -94,5 +99,6 @@ export const DELETE = async (req: Request) =>
     const existing = await db.webhookEndpoint.findFirst({ where: { id, organizationId: user.organizationId } });
     if (!existing) throw new ApiError(404, "Webhook not found");
     await db.webhookEndpoint.delete({ where: { id } });
+    invalidateOrgCache(user.organizationId, ["developer"]);
     return json({ ok: true });
   });

@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Download, Loader2, Mail, Search, Send, UserCheck } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -17,10 +18,8 @@ import type { NavState } from "@/components/app-shell";
 
 type CheckItem = { label: string; completed: boolean; required: boolean };
 
-export function JoiningView({ onNavigate }: { user: SessionUser; onNavigate: (nav: NavState) => void }) {
-  const [items, setItems] = useState<JoiningRecord[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
+export function JoiningView({ user, onNavigate }: { user: SessionUser; onNavigate: (nav: NavState) => void }) {
+  const queryClient = useQueryClient();
   const [q, setQ] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
   const [deptFilter, setDeptFilter] = useState("all");
@@ -29,18 +28,22 @@ export function JoiningView({ onNavigate }: { user: SessionUser; onNavigate: (na
   const [dateTo, setDateTo] = useState("");
   const [sendingId, setSendingId] = useState<string | null>(null);
 
-  async function load() {
-    setLoading(true);
-    setLoadError(null);
-    try {
-      setItems(await apiClient.listJoining());
-    } catch (err) {
-      setLoadError(err instanceof Error ? err.message : "Failed to load joining records");
-    } finally {
-      setLoading(false);
-    }
-  }
-  useEffect(() => { load(); }, []);
+  const joiningKey = ["joining", user.organizationId] as const;
+  const joiningQuery = useQuery<JoiningRecord[]>({
+    queryKey: joiningKey,
+    queryFn: () => apiClient.listJoining(),
+    placeholderData: keepPreviousData,
+    staleTime: 2 * 60_000,
+    gcTime: 15 * 60_000,
+  });
+
+  const items = joiningQuery.data ?? [];
+  const loading = joiningQuery.isLoading;
+  const loadError = joiningQuery.isError
+    ? joiningQuery.error instanceof Error
+      ? joiningQuery.error.message
+      : "Failed to load joining records"
+    : null;
 
   const depts = [...new Set(items.map((j) => j.department).filter(Boolean))].sort();
   const filtered = items.filter((j) => {
@@ -110,7 +113,7 @@ export function JoiningView({ onNavigate }: { user: SessionUser; onNavigate: (na
       {loading && items.length === 0 ? (
         <CardsSkeleton count={4} cols="lg:grid-cols-2" />
       ) : loadError && items.length === 0 ? (
-        <ErrorState title="Could not load joining records" message={loadError} onRetry={load} />
+        <ErrorState title="Could not load joining records" message={loadError} onRetry={() => joiningQuery.refetch()} />
       ) : filtered.length === 0 ? (
         <EmptyState
           icon={UserCheck}
@@ -129,7 +132,17 @@ export function JoiningView({ onNavigate }: { user: SessionUser; onNavigate: (na
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div>
                       <CardTitle className="text-sm">
-                        <button className="hover:text-primary hover:underline" onClick={() => onNavigate({ view: "candidate-detail", candidateId: j.candidateId })}>
+                        <button
+                          className="hover:text-primary hover:underline"
+                          onMouseEnter={() => {
+                            void queryClient.prefetchQuery({
+                              queryKey: ["candidate-detail", user.organizationId, j.candidateId],
+                              queryFn: () => apiClient.getCandidate(j.candidateId),
+                              staleTime: 2 * 60_000,
+                            });
+                          }}
+                          onClick={() => onNavigate({ view: "candidate-detail", candidateId: j.candidateId })}
+                        >
                           {j.candidate?.name}
                         </button>
                       </CardTitle>
@@ -140,13 +153,15 @@ export function JoiningView({ onNavigate }: { user: SessionUser; onNavigate: (na
                     <Select
                       value={j.status}
                       onValueChange={async (status) => {
-                        const prev = items;
-                        setItems((cur) => cur.map((x) => (x.id === j.id ? { ...x, status } : x)));
+                        const prev = queryClient.getQueryData<JoiningRecord[]>(joiningKey);
+                        queryClient.setQueryData<JoiningRecord[]>(joiningKey, (cur) => cur?.map((x) => (x.id === j.id ? { ...x, status } : x)));
                         toast.success(`Joining status updated: ${status}`);
                         try {
                           await apiClient.updateJoining(j.id, { status });
+                          void queryClient.invalidateQueries({ queryKey: joiningKey });
+                          void queryClient.invalidateQueries({ queryKey: ["dashboard"] });
                         } catch (err) {
-                          setItems(prev);
+                          if (prev) queryClient.setQueryData(joiningKey, prev);
                           toast.error(err instanceof Error ? err.message : "Could not update status");
                         }
                       }}
@@ -164,14 +179,15 @@ export function JoiningView({ onNavigate }: { user: SessionUser; onNavigate: (na
                           checked={item.completed}
                           onCheckedChange={async (checked) => {
                             const updated = checklist.map((c, i) => (i === idx ? { ...c, completed: Boolean(checked) } : c));
-                            const prev = items;
-                            setItems((cur) =>
-                              cur.map((x) => (x.id === j.id ? { ...x, checklistJson: JSON.stringify(updated) } : x))
+                            const prev = queryClient.getQueryData<JoiningRecord[]>(joiningKey);
+                            queryClient.setQueryData<JoiningRecord[]>(joiningKey, (cur) =>
+                              cur?.map((x) => (x.id === j.id ? { ...x, checklistJson: JSON.stringify(updated) } : x))
                             );
                             try {
                               await apiClient.updateJoining(j.id, { checklist: updated });
+                              void queryClient.invalidateQueries({ queryKey: joiningKey });
                             } catch (err) {
-                              setItems(prev);
+                              if (prev) queryClient.setQueryData(joiningKey, prev);
                               toast.error(err instanceof Error ? err.message : "Could not update checklist");
                             }
                           }}

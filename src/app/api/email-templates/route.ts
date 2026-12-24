@@ -1,14 +1,16 @@
 import { db } from "@/lib/db";
 import { handle, json, readJson, requireAuth, requirePermission, str, ApiError } from "@/lib/api";
+import { cachedJsonResponse, invalidateOrgCache } from "@/lib/cache";
 
 export const GET = async (req: Request) =>
   handle(async () => {
     const user = await requireAuth(req);
-    const items = await db.emailTemplate.findMany({
-      where: { organizationId: user.organizationId },
-      orderBy: { name: "asc" },
+    return cachedJsonResponse(`org:${user.organizationId}:meta:email_templates`, 120, async () => {
+      return db.emailTemplate.findMany({
+        where: { organizationId: user.organizationId },
+        orderBy: { name: "asc" },
+      });
     });
-    return json(items);
   });
 
 export const PUT = async (req: Request) =>
@@ -27,5 +29,6 @@ export const PUT = async (req: Request) =>
         isActive: typeof body.isActive === "boolean" ? body.isActive : existing.isActive,
       },
     });
+    invalidateOrgCache(user.organizationId, ["meta"]);
     return json(updated);
   });

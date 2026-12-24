@@ -2,25 +2,27 @@ import { db } from "@/lib/db";
 import { hashPassword } from "@/lib/auth";
 import { isValidRole } from "@/lib/rbac";
 import { auditLog, handle, json, readJson, requireAuth, requirePermission, str, ApiError } from "@/lib/api";
+import { cachedJsonResponse, invalidateOrgCache } from "@/lib/cache";
 
 export const GET = async (req: Request) =>
   handle(async () => {
     const user = await requireAuth(req);
-    const users = await db.user.findMany({
-      where: { organizationId: user.organizationId },
-      select: {
-        id: true,
-        name: true,
-        email: true,
-        role: true,
-        department: true,
-        isActive: true,
-        lastLoginAt: true,
-        createdAt: true,
-      },
-      orderBy: { createdAt: "asc" },
+    return cachedJsonResponse(`org:${user.organizationId}:meta:users`, 120, async () => {
+      return db.user.findMany({
+        where: { organizationId: user.organizationId },
+        select: {
+          id: true,
+          name: true,
+          email: true,
+          role: true,
+          department: true,
+          isActive: true,
+          lastLoginAt: true,
+          createdAt: true,
+        },
+        orderBy: { createdAt: "asc" },
+      });
     });
-    return json(users);
   });
 
 export const POST = async (req: Request) =>
@@ -58,5 +60,6 @@ export const POST = async (req: Request) =>
       entityId: created.id,
       details: { role, email },
     });
+    invalidateOrgCache(actor.organizationId, ["meta", "dashboard"]);
     return json(created, 201);
   });

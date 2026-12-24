@@ -1,32 +1,34 @@
 import { db } from "@/lib/db";
 import { API_SCOPES, generateApiKey } from "@/lib/api-keys";
 import { auditLog, handle, json, readJson, requirePermission, str, ApiError } from "@/lib/api";
+import { cachedJsonResponse, invalidateOrgCache } from "@/lib/cache";
 
 const ALLOWED_SCOPES = new Set<string>(API_SCOPES.map((s) => s.key));
 
 export const GET = async (req: Request) =>
   handle(async () => {
     const user = await requirePermission(req, "manage_integrations");
-    const keys = await db.apiKey.findMany({
-      where: { organizationId: user.organizationId },
-      select: {
-        id: true,
-        name: true,
-        description: true,
-        keyPrefix: true,
-        organizationId: true,
-        connectedApp: true,
-        scopesJson: true,
-        allowedIps: true,
-        status: true,
-        expiresAt: true,
-        lastUsedAt: true,
-        createdByName: true,
-        createdAt: true,
-      },
-      orderBy: { createdAt: "desc" },
+    return cachedJsonResponse(`org:${user.organizationId}:developer:keys`, 60, async () => {
+      return db.apiKey.findMany({
+        where: { organizationId: user.organizationId },
+        select: {
+          id: true,
+          name: true,
+          description: true,
+          keyPrefix: true,
+          organizationId: true,
+          connectedApp: true,
+          scopesJson: true,
+          allowedIps: true,
+          status: true,
+          expiresAt: true,
+          lastUsedAt: true,
+          createdByName: true,
+          createdAt: true,
+        },
+        orderBy: { createdAt: "desc" },
+      });
     });
-    return json(keys);
   });
 
 export const POST = async (req: Request) =>
@@ -77,6 +79,7 @@ export const POST = async (req: Request) =>
     });
 
     // Complete secret key returned ONLY ONCE at creation
+    invalidateOrgCache(user.organizationId, ["developer"]);
     return json({ ...created, secretKey: rawKey }, 201);
   });
 
@@ -92,6 +95,7 @@ export const PUT = async (req: Request) =>
     if (action === "revoke") {
       await db.apiKey.update({ where: { id }, data: { status: "Revoked" } });
       await auditLog({ organizationId: user.organizationId, userId: user.id, userName: user.name, action: "revoke_api_key", entityType: "api_key", entityId: id });
+      invalidateOrgCache(user.organizationId, ["developer"]);
       return json({ ok: true, status: "Revoked" });
     }
 
@@ -99,6 +103,7 @@ export const PUT = async (req: Request) =>
       const { rawKey, keyPrefix, keyHash } = generateApiKey("rk_live_");
       await db.apiKey.update({ where: { id }, data: { keyPrefix, keyHash, status: "Active" } });
       await auditLog({ organizationId: user.organizationId, userId: user.id, userName: user.name, action: "regenerate_api_key", entityType: "api_key", entityId: id });
+      invalidateOrgCache(user.organizationId, ["developer"]);
       return json({ ok: true, keyPrefix, secretKey: rawKey });
     }
 
@@ -112,5 +117,6 @@ export const DELETE = async (req: Request) =>
     const existing = await db.apiKey.findFirst({ where: { id, organizationId: user.organizationId } });
     if (!existing) throw new ApiError(404, "API key not found");
     await db.apiKey.delete({ where: { id } });
+    invalidateOrgCache(user.organizationId, ["developer"]);
     return json({ ok: true });
   });

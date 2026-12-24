@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Check,
   CopyPlus,
@@ -44,11 +45,7 @@ export function OffersView({
   onNavigate: (nav: NavState) => void;
   quickCreate?: boolean;
 }) {
-  const [offers, setOffers] = useState<Offer[]>([]);
-  const [apps, setApps] = useState<Application[]>([]);
-  const [templates, setTemplates] = useState<OfferTemplate[]>([]);
-  const [loading, setLoading] = useState(true);
-
+  const queryClient = useQueryClient();
   const [createOpen, setCreateOpen] = useState(Boolean(quickCreate));
   const [prefillOffer, setPrefillOffer] = useState<Offer | null>(null);
   const [previewOffer, setPreviewOffer] = useState<Offer | null>(null);
@@ -58,34 +55,54 @@ export function OffersView({
   const [statusFilter, setStatusFilter] = useState("active_offers");
   const [deptFilter, setDeptFilter] = useState("all");
   const [busyOfferId, setBusyOfferId] = useState<string | null>(null);
-  const [loadError, setLoadError] = useState<string | null>(null);
 
   const canManageTemplates = ["SUPER_ADMIN", "ORG_ADMIN", "HR_ADMIN", "RECRUITMENT_MANAGER"].includes(user.role);
+  const offersKey = ["offers", user.organizationId] as const;
+  const tplKey = ["offer-templates", user.organizationId] as const;
+
+  const offersQuery = useQuery<Offer[]>({
+    queryKey: offersKey,
+    queryFn: () => apiClient.listOffers(),
+    placeholderData: keepPreviousData,
+    staleTime: 2 * 60_000,
+    gcTime: 15 * 60_000,
+  });
+
+  const templatesQuery = useQuery<OfferTemplate[]>({
+    queryKey: tplKey,
+    queryFn: () => apiClient.listOfferTemplates(),
+    staleTime: 5 * 60_000,
+    gcTime: 15 * 60_000,
+  });
+
+  // Lazy-load compact applications only when Create Offer dialog is opened
+  const appsQuery = useQuery<Application[]>({
+    queryKey: ["applications", user.organizationId, "compact-picker"],
+    queryFn: () => apiClient.listApplications({ compact: true }),
+    enabled: createOpen,
+    staleTime: 2 * 60_000,
+    gcTime: 10 * 60_000,
+  });
+
+  const offers = offersQuery.data ?? [];
+  const templates = templatesQuery.data ?? [];
+  const apps = appsQuery.data ?? [];
+  const loading = offersQuery.isLoading;
+  const refreshing = offersQuery.isFetching || templatesQuery.isFetching;
+  const loadError = offersQuery.isError
+    ? offersQuery.error instanceof Error
+      ? offersQuery.error.message
+      : "Failed to load offers"
+    : null;
 
   async function load() {
-    setLoading(true);
-    setLoadError(null);
-    try {
-      const [o, a, t] = await Promise.all([
-        apiClient.listOffers(),
-        apiClient.listApplications(),
-        apiClient.listOfferTemplates(),
-      ]);
-      setOffers(o);
-      setApps(a);
-      setTemplates(t);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "Failed to load offers";
-      setLoadError(msg);
-      toast.error(msg);
-    } finally {
-      setLoading(false);
-    }
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: offersKey }),
+      queryClient.invalidateQueries({ queryKey: tplKey }),
+      queryClient.invalidateQueries({ queryKey: ["joining"] }),
+      queryClient.invalidateQueries({ queryKey: ["dashboard"] }),
+    ]);
   }
-
-  useEffect(() => {
-    load();
-  }, []);
 
   const offerDepts = [...new Set(offers.map((o) => o.job?.department || "").filter(Boolean))].sort();
   const filteredOffers = offers.filter((o) => {
@@ -131,8 +148,8 @@ export function OffersView({
   }
 
   async function updateOfferStatusInstant(o: Offer, status: string, sendEmail = false) {
-    const prev = offers;
-    setOffers((cur) => cur.map((x) => (x.id === o.id ? { ...x, status } : x)));
+    const prev = queryClient.getQueryData<Offer[]>(offersKey);
+    queryClient.setQueryData<Offer[]>(offersKey, (cur) => cur?.map((x) => (x.id === o.id ? { ...x, status } : x)));
     if (status === "Accepted") toast.success("Offer accepted — joining record created!");
     else if (status === "Rejected") toast.success("Offer marked rejected");
     else if (status === "Released") toast.info("Offer released — sending letter to candidate…");
@@ -143,7 +160,7 @@ export function OffersView({
       }
       void load();
     } catch (err) {
-      setOffers(prev);
+      if (prev) queryClient.setQueryData(offersKey, prev);
       toast.error(err instanceof Error ? err.message : "Action failed");
     }
   }
@@ -155,8 +172,8 @@ export function OffersView({
         description="Customisable offer templates, multi-version letters, PDF export & direct email delivery with PDF attached."
         actions={
           <>
-            <Button variant="outline" size="sm" onClick={load}>
-              <RefreshCw className={`mr-1.5 h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} /> Refresh
+            <Button variant="outline" size="sm" onClick={() => void load()}>
+              <RefreshCw className={`mr-1.5 h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} /> Refresh
             </Button>
             {canManageTemplates && (
               <Button variant="outline" size="sm" onClick={() => setTplStudioOpen(true)}>
@@ -263,6 +280,13 @@ export function OffersView({
                     <td className="px-4 py-2.5 text-xs">
                       <button
                         className="font-semibold hover:text-primary hover:underline text-left"
+                        onMouseEnter={() => {
+                          void queryClient.prefetchQuery({
+                            queryKey: ["candidate-detail", user.organizationId, o.candidateId],
+                            queryFn: () => apiClient.getCandidate(o.candidateId),
+                            staleTime: 2 * 60_000,
+                          });
+                        }}
                         onClick={() => onNavigate({ view: "candidate-detail", candidateId: o.candidateId })}
                       >
                         {o.candidate?.name}

@@ -1,14 +1,16 @@
 import { db } from "@/lib/db";
 import { auditLog, handle, json, readJson, requireAuth, requirePermission, str, ApiError } from "@/lib/api";
+import { cachedJsonResponse, invalidateOrgCache } from "@/lib/cache";
 
 export const GET = async (req: Request) =>
   handle(async () => {
     const user = await requireAuth(req);
-    const items = await db.offerTemplate.findMany({
-      where: { organizationId: user.organizationId },
-      orderBy: [{ isDefault: "desc" }, { updatedAt: "desc" }],
+    return cachedJsonResponse(`org:${user.organizationId}:meta:offer_templates`, 120, async () => {
+      return db.offerTemplate.findMany({
+        where: { organizationId: user.organizationId },
+        orderBy: [{ isDefault: "desc" }, { updatedAt: "desc" }],
+      });
     });
-    return json(items);
   });
 
 export const POST = async (req: Request) =>
@@ -45,6 +47,7 @@ export const POST = async (req: Request) =>
       entityId: item.id,
       details: { name: item.name, isDefault },
     });
+    invalidateOrgCache(user.organizationId, ["meta", "offers"]);
     return json(item, 201);
   });
 
@@ -88,6 +91,7 @@ export const PUT = async (req: Request) =>
       entityId: id,
       details: { name: updated.name, isDefault: updated.isDefault },
     });
+    invalidateOrgCache(user.organizationId, ["meta", "offers"]);
     return json(updated);
   });
 
@@ -108,5 +112,6 @@ export const DELETE = async (req: Request) =>
       entityId: id,
       details: { name: existing.name },
     });
+    invalidateOrgCache(user.organizationId, ["meta", "offers"]);
     return json({ ok: true });
   });

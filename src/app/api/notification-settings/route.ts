@@ -1,14 +1,16 @@
 import { db } from "@/lib/db";
 import { handle, json, readJson, requireAuth, requirePermission, str, num } from "@/lib/api";
+import { cachedJsonResponse, invalidateOrgCache } from "@/lib/cache";
 
 export const GET = async (req: Request) =>
   handle(async () => {
     const user = await requireAuth(req);
-    const items = await db.notificationSetting.findMany({
-      where: { organizationId: user.organizationId },
-      orderBy: { eventType: "asc" },
+    return cachedJsonResponse(`org:${user.organizationId}:meta:notification_settings`, 120, async () => {
+      return db.notificationSetting.findMany({
+        where: { organizationId: user.organizationId },
+        orderBy: { eventType: "asc" },
+      });
     });
-    return json(items);
   });
 
 export const PUT = async (req: Request) =>
@@ -33,5 +35,6 @@ export const PUT = async (req: Request) =>
         reminderHours: num(body.reminderHours, 24),
       },
     });
+    invalidateOrgCache(user.organizationId, ["meta"]);
     return json(updated);
   });

@@ -1,6 +1,7 @@
 import { db } from "@/lib/db";
 import { isValidRole } from "@/lib/rbac";
 import { auditLog, handle, json, readJson, requirePermission, str, ApiError } from "@/lib/api";
+import { invalidateOrgCache } from "@/lib/cache";
 
 export const PUT = async (req: Request, ctx: { params: Promise<{ id: string }> }) =>
   handle(async () => {
@@ -32,5 +33,6 @@ export const PUT = async (req: Request, ctx: { params: Promise<{ id: string }> }
       entityId: id,
       details: { role, isActive: updated.isActive },
     });
+    invalidateOrgCache(actor.organizationId, ["meta", "dashboard"]);
     return json(updated);
   });
