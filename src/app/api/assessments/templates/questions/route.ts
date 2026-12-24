@@ -1,12 +1,16 @@
 import { db } from "@/lib/db";
 import { handle, json, readJson, requireAuth, requirePermission, str, num, ApiError } from "@/lib/api";
+import { invalidateOrgCache } from "@/lib/cache";
 
 const ALLOWED_TYPES = new Set(["mcq_single", "mcq_multi", "dropdown", "descriptive"]);
 
-async function recalcTemplateMarks(templateId: string) {
+async function recalcTemplateMarks(templateId: string, organizationId?: string) {
   const qs = await db.assessmentQuestion.findMany({ where: { templateId }, select: { marks: true } });
   const total = qs.reduce((acc, q) => acc + q.marks, 0);
   await db.assessmentTemplate.update({ where: { id: templateId }, data: { totalMarks: Number(total.toFixed(2)) } });
+  if (organizationId) {
+    invalidateOrgCache(organizationId, ["assessment_templates", "assessment_assignments"]);
+  }
 }
 
 function validateObjective(type: string, options: string[], correctAnswers: string[]) {
@@ -74,6 +78,7 @@ export const POST = async (req: Request) =>
       const sec = await db.assessmentSection.create({
         data: { templateId, title, description: str(body.description).trim(), order: count + 1 },
       });
+      invalidateOrgCache(user.organizationId, ["assessment_templates", "assessment_assignments"]);
       return json(sec, 201);
     }
 
@@ -104,7 +109,7 @@ export const POST = async (req: Request) =>
           order: count + 1,
         },
       });
-      await recalcTemplateMarks(templateId);
+      await recalcTemplateMarks(templateId, user.organizationId);
       return json(dup, 201);
     }
 
@@ -143,7 +148,7 @@ export const POST = async (req: Request) =>
           })
         )
       );
-      await recalcTemplateMarks(templateId);
+      await recalcTemplateMarks(templateId, user.organizationId);
       return json({ ok: true, count: created.length }, 201);
     }
 
@@ -186,7 +191,7 @@ export const POST = async (req: Request) =>
       });
 
       await db.$transaction(toCreate.map((data) => db.assessmentQuestion.create({ data })));
-      await recalcTemplateMarks(templateId);
+      await recalcTemplateMarks(templateId, user.organizationId);
       return json({ ok: true, count: toCreate.length }, 201);
     }
 
@@ -219,7 +224,7 @@ export const POST = async (req: Request) =>
         order: count + 1,
       },
     });
-    await recalcTemplateMarks(templateId);
+    await recalcTemplateMarks(templateId, user.organizationId);
     return json(q, 201);
   });
 
@@ -245,6 +250,7 @@ export const PUT = async (req: Request) =>
           description: body.description !== undefined ? str(body.description).trim() : existing.description,
         },
       });
+      invalidateOrgCache(user.organizationId, ["assessment_templates", "assessment_assignments"]);
       return json(updated);
     }
 
@@ -261,6 +267,7 @@ export const PUT = async (req: Request) =>
           .filter((id) => validSet.has(id))
           .map((id, idx) => db.assessmentSection.update({ where: { id }, data: { order: idx + 1 } }))
       );
+      invalidateOrgCache(user.organizationId, ["assessment_templates", "assessment_assignments"]);
       return json({ ok: true });
     }
 
@@ -277,6 +284,7 @@ export const PUT = async (req: Request) =>
           .filter((id) => validSet.has(id))
           .map((id, idx) => db.assessmentQuestion.update({ where: { id }, data: { order: idx + 1 } }))
       );
+      invalidateOrgCache(user.organizationId, ["assessment_templates", "assessment_assignments"]);
       return json({ ok: true });
     }
 
@@ -320,7 +328,7 @@ export const PUT = async (req: Request) =>
         maxWords: body.maxWords !== undefined ? Math.max(10, num(body.maxWords, 500)) : existing.maxWords,
       },
     });
-    await recalcTemplateMarks(existing.template.id);
+    await recalcTemplateMarks(existing.template.id, user.organizationId);
     return json(updated);
   });
 
@@ -348,6 +356,7 @@ export const DELETE = async (req: Request) =>
         db.assessmentQuestion.updateMany({ where: { sectionId: id }, data: { sectionId: fallback?.id || null } }),
         db.assessmentSection.delete({ where: { id } }),
       ]);
+      invalidateOrgCache(user.organizationId, ["assessment_templates", "assessment_assignments"]);
       return json({ ok: true });
     }
 
@@ -360,6 +369,6 @@ export const DELETE = async (req: Request) =>
       throw new ApiError(404, "Question not found");
     }
     await db.assessmentQuestion.delete({ where: { id } });
-    await recalcTemplateMarks(existing.template.id);
+    await recalcTemplateMarks(existing.template.id, user.organizationId);
     return json({ ok: true });
   });

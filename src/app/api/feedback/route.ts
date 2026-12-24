@@ -1,32 +1,37 @@
 import { db } from "@/lib/db";
 import { handle, json, readJson, recordActivity, requireAuth, str, num, ApiError } from "@/lib/api";
+import { cachedJsonResponse, invalidateOrgCache } from "@/lib/cache";
 
 export const GET = async (req: Request) =>
   handle(async () => {
     const user = await requireAuth(req);
     const interviewId = new URL(req.url).searchParams.get("interviewId") || "";
-    const feedbacks = await db.interviewFeedback.findMany({
-      where: {
-        organizationId: user.organizationId,
-        ...(interviewId ? { interviewId } : {}),
-        // Interviewers only see their own submitted feedback
-        ...(user.role === "INTERVIEWER" ? { interviewerId: user.id } : {}),
-      },
-      include: {
-        interview: {
-          include: {
-            application: {
-              include: {
-                candidate: { select: { id: true, name: true } },
-                job: { select: { id: true, title: true } },
+    const scope = user.role === "INTERVIEWER" ? user.id : "all";
+    const cacheKey = `org:${user.organizationId}:feedback:${scope}:${interviewId}`;
+
+    return cachedJsonResponse(cacheKey, 30, async () => {
+      return db.interviewFeedback.findMany({
+        where: {
+          organizationId: user.organizationId,
+          ...(interviewId ? { interviewId } : {}),
+          // Interviewers only see their own submitted feedback
+          ...(user.role === "INTERVIEWER" ? { interviewerId: user.id } : {}),
+        },
+        include: {
+          interview: {
+            include: {
+              application: {
+                include: {
+                  candidate: { select: { id: true, name: true } },
+                  job: { select: { id: true, title: true } },
+                },
               },
             },
           },
         },
-      },
-      orderBy: { createdAt: "desc" },
+        orderBy: { createdAt: "desc" },
+      });
     });
-    return json(feedbacks);
   });
 
 export const POST = async (req: Request) =>
@@ -86,5 +91,6 @@ export const POST = async (req: Request) =>
       description: `Overall rating ${overallRating}/5 by ${user.name}`,
       actorName: user.name,
     });
+    invalidateOrgCache(user.organizationId, ["feedback", "interviews", "dashboard", "reports", "job_detail"]);
     return json(fb, 201);
   });

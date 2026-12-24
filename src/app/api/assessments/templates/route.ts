@@ -1,19 +1,21 @@
 import { db } from "@/lib/db";
 import { auditLog, handle, json, readJson, requireAuth, requirePermission, str, num, ApiError } from "@/lib/api";
+import { cachedJsonResponse, invalidateOrgCache } from "@/lib/cache";
 
 export const GET = async (req: Request) =>
   handle(async () => {
     const user = await requireAuth(req);
-    const items = await db.assessmentTemplate.findMany({
-      where: { organizationId: user.organizationId },
-      include: {
-        sections: { orderBy: { order: "asc" } },
-        questions: { orderBy: { order: "asc" } },
-        _count: { select: { assignments: true } },
-      },
-      orderBy: { createdAt: "desc" },
+    return cachedJsonResponse(`org:${user.organizationId}:assessment_templates:all`, 45, async () => {
+      return db.assessmentTemplate.findMany({
+        where: { organizationId: user.organizationId },
+        include: {
+          sections: { orderBy: { order: "asc" } },
+          questions: { orderBy: { order: "asc" } },
+          _count: { select: { assignments: true } },
+        },
+        orderBy: { createdAt: "desc" },
+      });
     });
-    return json(items);
   });
 
 export const POST = async (req: Request) =>
@@ -106,6 +108,7 @@ export const POST = async (req: Request) =>
         entityId: copy?.id || "",
         details: { sourceId, sourceName: src.name },
       });
+      invalidateOrgCache(user.organizationId, ["assessment_templates", "assessment_assignments"]);
       return json(copy, 201);
     }
 
@@ -152,6 +155,7 @@ export const POST = async (req: Request) =>
       entityId: tpl.id,
       details: { name },
     });
+    invalidateOrgCache(user.organizationId, ["assessment_templates", "assessment_assignments"]);
     return json(tpl, 201);
   });
 
@@ -187,6 +191,7 @@ export const PUT = async (req: Request) =>
         entityId: id,
         details: { from: existing.status, to: nextStatus },
       });
+      invalidateOrgCache(user.organizationId, ["assessment_templates", "assessment_assignments"]);
       return json(updated);
     }
 
@@ -236,6 +241,7 @@ export const PUT = async (req: Request) =>
       entityId: id,
       details: { name: updated.name, version: updated.version },
     });
+    invalidateOrgCache(user.organizationId, ["assessment_templates", "assessment_assignments"]);
     return json(updated);
   });
 
@@ -259,6 +265,7 @@ export const DELETE = async (req: Request) =>
         entityId: id,
         details: { name: existing.name, reason: "Has existing assignments" },
       });
+      invalidateOrgCache(user.organizationId, ["assessment_templates", "assessment_assignments"]);
       return json({ ok: true, archived: true });
     }
     await db.assessmentTemplate.delete({ where: { id } });
@@ -271,5 +278,6 @@ export const DELETE = async (req: Request) =>
       entityId: id,
       details: { name: existing.name },
     });
+    invalidateOrgCache(user.organizationId, ["assessment_templates", "assessment_assignments"]);
     return json({ ok: true, archived: false });
   });

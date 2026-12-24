@@ -2,7 +2,7 @@ import { db } from "@/lib/db";
 import { syncInterviewToGoogleCalendar } from "@/lib/google";
 import { sendOrLogEmail, renderTemplate } from "@/lib/email";
 import { createNotification, handle, json, readJson, recordActivity, requireAuth, requirePermission, str, num, ApiError } from "@/lib/api";
-import { invalidateOrgCache } from "@/lib/cache";
+import { cacheGet, cachedJsonResponse, cacheSet, invalidateOrgCache } from "@/lib/cache";
 import { emitWebhookEvent } from "@/lib/webhooks";
 
 export const GET = async (req: Request) =>
@@ -18,87 +18,100 @@ export const GET = async (req: Request) =>
     const paginate = sp.get("paginate") === "1";
     const page = Math.max(1, Number(sp.get("page") || 1));
     const pageSize = Math.min(200, Math.max(1, Number(sp.get("pageSize") || 50)));
-    const todayStr = new Date().toISOString().slice(0, 10);
+    const scope = user.role === "INTERVIEWER" ? user.id : "all";
+    const cacheKey = `org:${user.organizationId}:interviews:${scope}:${status}|${type}|${interviewer}|${dateFrom}|${dateTo}|${q}|${paginate ? `p${page}_${pageSize}` : "all"}`;
 
-    const statusWhere =
-      status === "upcoming"
-        ? { status: { in: ["Scheduled", "Rescheduled"] } }
-        : status === "today"
-          ? { date: todayStr }
-          : status && status !== "all"
-            ? { status }
-            : {};
+    return cachedJsonResponse(cacheKey, 30, async () => {
+      const todayStr = new Date().toISOString().slice(0, 10);
+      const statusWhere =
+        status === "upcoming"
+          ? { status: { in: ["Scheduled", "Rescheduled"] } }
+          : status === "today"
+            ? { date: todayStr }
+            : status && status !== "all"
+              ? { status }
+              : {};
 
-    const where: Record<string, unknown> = {
-      organizationId: user.organizationId,
-      ...statusWhere,
-      ...(type && type !== "all" ? { interviewType: type } : {}),
-      ...(interviewer && interviewer !== "all" ? { interviewer } : {}),
-      ...(dateFrom || dateTo
-        ? {
-            date: {
-              ...(dateFrom ? { gte: dateFrom } : {}),
-              ...(dateTo ? { lte: dateTo } : {}),
-            },
-          }
-        : {}),
-      ...(q
-        ? {
-            OR: [
-              { roundName: { contains: q } },
-              { interviewer: { contains: q } },
-              { application: { candidate: { name: { contains: q } } } },
-              { application: { job: { title: { contains: q } } } },
-            ],
-          }
-        : {}),
-      // Interviewers see only their assigned interviews
-      ...(user.role === "INTERVIEWER" ? { interviewerId: user.id } : {}),
-    };
+      const where: Record<string, unknown> = {
+        organizationId: user.organizationId,
+        ...statusWhere,
+        ...(type && type !== "all" ? { interviewType: type } : {}),
+        ...(interviewer && interviewer !== "all" ? { interviewer } : {}),
+        ...(dateFrom || dateTo
+          ? {
+              date: {
+                ...(dateFrom ? { gte: dateFrom } : {}),
+                ...(dateTo ? { lte: dateTo } : {}),
+              },
+            }
+          : {}),
+        ...(q
+          ? {
+              OR: [
+                { roundName: { contains: q, mode: "insensitive" } },
+                { interviewer: { contains: q, mode: "insensitive" } },
+                { application: { candidate: { name: { contains: q, mode: "insensitive" } } } },
+                { application: { job: { title: { contains: q, mode: "insensitive" } } } },
+              ],
+            }
+          : {}),
+        // Interviewers see only their assigned interviews
+        ...(user.role === "INTERVIEWER" ? { interviewerId: user.id } : {}),
+      };
 
-    const include = {
-      application: {
-        include: {
-          candidate: { select: { id: true, name: true, email: true, phone: true } },
-          job: { select: { id: true, title: true, department: true, location: true } },
+      const include = {
+        application: {
+          include: {
+            candidate: { select: { id: true, name: true, email: true, phone: true } },
+            job: { select: { id: true, title: true, department: true, location: true } },
+          },
         },
-      },
-      feedbacks: true,
-    };
+        feedbacks: true,
+      };
 
-    if (!paginate) {
-      const items = await db.interview.findMany({
-        where,
-        include,
-        orderBy: [{ date: "asc" }, { time: "asc" }],
-      });
-      return json(items);
-    }
+      if (!paginate) {
+        return db.interview.findMany({
+          where,
+          include,
+          orderBy: [{ date: "asc" }, { time: "asc" }],
+        });
+      }
 
-    const [items, total, intRows] = await Promise.all([
-      db.interview.findMany({
-        where,
-        include,
-        orderBy: [{ date: "asc" }, { time: "asc" }],
-        skip: (page - 1) * pageSize,
-        take: pageSize,
-      }),
-      db.interview.count({ where }),
-      db.interview.findMany({
-        where: { organizationId: user.organizationId, ...(user.role === "INTERVIEWER" ? { interviewerId: user.id } : {}) },
-        select: { interviewer: true },
-        distinct: ["interviewer"],
-        take: 100,
-      }),
-    ]);
+      const intCacheKey = `org:${user.organizationId}:meta:interviewers:${scope}`;
+      const cachedInt = await cacheGet<string[]>(intCacheKey);
+      const loadInterviewers = async (): Promise<string[]> => {
+        if (cachedInt.hit && cachedInt.value) return cachedInt.value;
+        const rows = await db.interview.findMany({
+          where: { organizationId: user.organizationId, ...(user.role === "INTERVIEWER" ? { interviewerId: user.id } : {}) },
+          select: { interviewer: true },
+          distinct: ["interviewer"],
+          take: 100,
+        });
+        const list = rows.map((r) => r.interviewer).filter(Boolean).sort();
+        void cacheSet(intCacheKey, list, 120);
+        return list;
+      };
 
-    return json({
-      items,
-      total,
-      page,
-      pageSize,
-      totalPages: Math.max(1, Math.ceil(total / pageSize)),
-      interviewers: intRows.map((r) => r.interviewer).filter(Boolean).sort(),
+      const [items, total, interviewers] = await Promise.all([
+        db.interview.findMany({
+          where,
+          include,
+          orderBy: [{ date: "asc" }, { time: "asc" }],
+          skip: (page - 1) * pageSize,
+          take: pageSize,
+        }),
+        db.interview.count({ where }),
+        loadInterviewers(),
+      ]);
+
+      return {
+        items,
+        total,
+        page,
+        pageSize,
+        totalPages: Math.max(1, Math.ceil(total / pageSize)),
+        interviewers,
+      };
     });
   });
 
@@ -222,6 +235,6 @@ export const POST = async (req: Request) =>
       }),
     ]);
 
-    invalidateOrgCache(user.organizationId, ["dashboard", "reports"]);
+    invalidateOrgCache(user.organizationId, ["interviews", "dashboard", "reports", "meta", "job_detail"]);
     return json(interview, 201);
   });

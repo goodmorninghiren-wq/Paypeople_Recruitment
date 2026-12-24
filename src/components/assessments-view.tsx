@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import {
   ArrowRight,
@@ -123,11 +124,12 @@ const PASS_STYLE: Record<string, string> = {
   "Pending Evaluation": "border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-400",
 };
 
+const EMPTY_CANDIDATES: Candidate[] = [];
+
 async function jfetch<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
     ...init,
     headers: init?.body ? { "Content-Type": "application/json", ...init.headers } : init?.headers,
-    cache: "no-store",
   });
   const data = await res.json();
   if (!res.ok) throw new Error(data?.error || `Request failed (${res.status})`);
@@ -135,14 +137,8 @@ async function jfetch<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export function AssessmentsView({ user }: { user: SessionUser }) {
+  const queryClient = useQueryClient();
   const [tab, setTab] = useState("overview");
-  const [loading, setLoading] = useState(true);
-  const [templates, setTemplates] = useState<Template[]>([]);
-  const [assignments, setAssignments] = useState<Assignment[]>([]);
-  const [attempts, setAttempts] = useState<AttemptRow[]>([]);
-  const [analytics, setAnalytics] = useState<Record<string, number>>({});
-  const [candidates, setCandidates] = useState<Candidate[]>([]);
-  const [jobs, setJobs] = useState<Job[]>([]);
 
   // Template Create Dialog trigger (handled by AssessmentTemplateStudio)
   const [tplOpen, setTplOpen] = useState(false);
@@ -168,36 +164,69 @@ export function AssessmentsView({ user }: { user: SessionUser }) {
   const [busyAssignId, setBusyAssignId] = useState<string | null>(null);
   const [evalBusy, setEvalBusy] = useState<string | null>(null);
 
-  async function load() {
-    setLoading(true);
-    try {
-      const [t, a, ev, c, j] = await Promise.all([
-        jfetch<Template[]>("/api/assessments/templates"),
-        jfetch<Assignment[]>("/api/assessments/assignments"),
-        jfetch<{ analytics: Record<string, number>; attempts: AttemptRow[] }>("/api/assessments/evaluations"),
-        apiClient.listCandidates(),
-        apiClient.listJobs(),
-      ]);
-      setTemplates(t);
-      setAssignments(a);
-      setAttempts(ev.attempts);
-      setAnalytics(ev.analytics);
-      setCandidates(c);
-      setJobs(j);
-      if (evalAttempt) {
-        const fresh = ev.attempts.find((x) => x.id === evalAttempt.id) || null;
-        setEvalAttempt(fresh);
-      }
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to load assessments");
-    } finally {
-      setLoading(false);
-    }
-  }
+  const tplKey = ["assessment-templates", user.organizationId] as const;
+  const assignKey = ["assessment-assignments", user.organizationId] as const;
+  const evalKey = ["assessment-evaluations", user.organizationId] as const;
 
-  useEffect(() => {
-    load();
-  }, []);
+  const templatesQuery = useQuery<Template[]>({
+    queryKey: tplKey,
+    queryFn: () => jfetch<Template[]>("/api/assessments/templates"),
+    placeholderData: keepPreviousData,
+    staleTime: 2 * 60_000,
+    gcTime: 15 * 60_000,
+  });
+
+  const assignmentsQuery = useQuery<Assignment[]>({
+    queryKey: assignKey,
+    queryFn: () => jfetch<Assignment[]>("/api/assessments/assignments"),
+    placeholderData: keepPreviousData,
+    staleTime: 2 * 60_000,
+    gcTime: 15 * 60_000,
+  });
+
+  const evaluationsQuery = useQuery<{ analytics: Record<string, number>; attempts: AttemptRow[] }>({
+    queryKey: evalKey,
+    queryFn: () => jfetch<{ analytics: Record<string, number>; attempts: AttemptRow[] }>("/api/assessments/evaluations"),
+    placeholderData: keepPreviousData,
+    staleTime: 2 * 60_000,
+    gcTime: 15 * 60_000,
+  });
+
+  // Jobs only needed in Templates studio or Assign dialog (shares ["jobs", "org"] cache with Jobs tab)
+  const jobsQuery = useQuery<Job[]>({
+    queryKey: ["jobs", "org"],
+    queryFn: () => apiClient.listJobs(),
+    enabled: tab === "templates" || assignOpen || tplOpen,
+    staleTime: 5 * 60_000,
+    gcTime: 15 * 60_000,
+  });
+
+  const templates = templatesQuery.data ?? [];
+  const assignments = assignmentsQuery.data ?? [];
+  const attempts = evaluationsQuery.data?.attempts ?? [];
+  const analytics = evaluationsQuery.data?.analytics ?? {};
+  const jobs = jobsQuery.data ?? [];
+
+  const initialLoading =
+    (templatesQuery.isLoading || assignmentsQuery.isLoading || evaluationsQuery.isLoading) &&
+    templates.length === 0 &&
+    assignments.length === 0 &&
+    attempts.length === 0;
+  const refreshing = templatesQuery.isFetching || assignmentsQuery.isFetching || evaluationsQuery.isFetching;
+
+  const activeEvalAttempt = useMemo(
+    () => (evalAttempt ? attempts.find((x) => x.id === evalAttempt.id) ?? evalAttempt : null),
+    [evalAttempt, attempts]
+  );
+
+  async function load() {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: tplKey }),
+      queryClient.invalidateQueries({ queryKey: assignKey }),
+      queryClient.invalidateQueries({ queryKey: evalKey }),
+      queryClient.invalidateQueries({ queryKey: ["dashboard"] }),
+    ]);
+  }
 
   const filteredAssignments = useMemo(() => {
     const q = schedQ.trim().toLowerCase();
@@ -279,9 +308,9 @@ export function AssessmentsView({ user }: { user: SessionUser }) {
   }
 
   async function extendAssignmentInstant(a: Assignment) {
-    const prev = assignments;
+    const prev = queryClient.getQueryData<Assignment[]>(assignKey);
     const extendedIso = new Date(new Date(a.availableUntil).getTime() + 30 * 60_000).toISOString();
-    setAssignments((cur) => cur.map((x) => (x.id === a.id ? { ...x, availableUntil: extendedIso } : x)));
+    queryClient.setQueryData<Assignment[]>(assignKey, (cur) => cur?.map((x) => (x.id === a.id ? { ...x, availableUntil: extendedIso } : x)));
     toast.success("Extended by 30 minutes");
     try {
       await jfetch("/api/assessments/assignments", {
@@ -290,14 +319,14 @@ export function AssessmentsView({ user }: { user: SessionUser }) {
       });
       void load();
     } catch (err) {
-      setAssignments(prev);
+      if (prev) queryClient.setQueryData(assignKey, prev);
       toast.error(err instanceof Error ? err.message : "Could not extend window");
     }
   }
 
   async function cancelAssignmentInstant(a: Assignment) {
-    const prev = assignments;
-    setAssignments((cur) => cur.map((x) => (x.id === a.id ? { ...x, status: "Cancelled" } : x)));
+    const prev = queryClient.getQueryData<Assignment[]>(assignKey);
+    queryClient.setQueryData<Assignment[]>(assignKey, (cur) => cur?.map((x) => (x.id === a.id ? { ...x, status: "Cancelled" } : x)));
     toast.success("Interview cancelled");
     try {
       await jfetch("/api/assessments/assignments", {
@@ -306,12 +335,12 @@ export function AssessmentsView({ user }: { user: SessionUser }) {
       });
       void load();
     } catch (err) {
-      setAssignments(prev);
+      if (prev) queryClient.setQueryData(assignKey, prev);
       toast.error(err instanceof Error ? err.message : "Could not cancel interview");
     }
   }
 
-  if (loading && templates.length === 0 && assignments.length === 0) {
+  if (initialLoading) {
     return <AssessmentSkeleton />;
   }
 
@@ -322,8 +351,8 @@ export function AssessmentsView({ user }: { user: SessionUser }) {
         description="Create question templates, assign timed assessments with email credentials, monitor attempts & auto-grade results."
         actions={
           <>
-            <Button variant="outline" size="sm" onClick={() => load()}>
-              <RefreshCw className={`mr-1.5 h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} /> Refresh
+            <Button variant="outline" size="sm" onClick={() => void load()}>
+              <RefreshCw className={`mr-1.5 h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} /> Refresh
             </Button>
             <Button variant="outline" size="sm" onClick={() => { setTab("templates"); setTplOpen(true); }}>
               <Plus className="mr-1.5 h-3.5 w-3.5" /> New Template
@@ -817,11 +846,11 @@ export function AssessmentsView({ user }: { user: SessionUser }) {
         onOpenChange={setAssignOpen}
         jobs={jobs}
         templates={templates}
-        initialCandidates={candidates}
+        initialCandidates={EMPTY_CANDIDATES}
         prefillTemplate={prefillTpl}
         onAssigned={(created) => {
           setCredsModal(created);
-          load();
+          void load();
         }}
       />
 
@@ -829,16 +858,16 @@ export function AssessmentsView({ user }: { user: SessionUser }) {
       <CredentialsRevealDialog items={credsModal} onClose={() => setCredsModal(null)} />
 
       {/* EVALUATE ATTEMPT DIALOG */}
-      <Dialog open={Boolean(evalAttempt)} onOpenChange={(o) => !o && setEvalAttempt(null)}>
+      <Dialog open={Boolean(activeEvalAttempt)} onOpenChange={(o) => !o && setEvalAttempt(null)}>
         <DialogContent className="max-h-[92vh] max-w-3xl overflow-y-auto">
           <DialogHeader>
-            <DialogTitle>Evaluate: {evalAttempt?.candidate?.name} ({evalAttempt?.submissionRef})</DialogTitle>
+            <DialogTitle>Evaluate: {activeEvalAttempt?.candidate?.name} ({activeEvalAttempt?.submissionRef})</DialogTitle>
             <DialogDescription>
-              Score: {evalAttempt?.finalScore}/{evalAttempt?.totalPossibleMarks} ({evalAttempt?.percentage}%) · {evalAttempt?.passStatus} · {evalAttempt?.evaluationStatus}
+              Score: {activeEvalAttempt?.finalScore}/{activeEvalAttempt?.totalPossibleMarks} ({activeEvalAttempt?.percentage}%) · {activeEvalAttempt?.passStatus} · {activeEvalAttempt?.evaluationStatus}
             </DialogDescription>
           </DialogHeader>
-          {evalAttempt && (() => {
-            const currentAttempt = evalAttempt;
+          {activeEvalAttempt && (() => {
+            const currentAttempt = activeEvalAttempt;
             const snap = JSON.parse(currentAttempt.questionSnapshotJson || "[]") as { id: string; prompt: string; type: string; marks: number; correctAnswers: string[] }[];
             async function runEvalAction(
               busyKey: string,
@@ -846,11 +875,12 @@ export function AssessmentsView({ user }: { user: SessionUser }) {
               successMsg: string,
               optimisticStatus?: string
             ) {
-              const prevAttempts = attempts;
-              const prevCurrent = currentAttempt;
+              const prevEval = queryClient.getQueryData<{ analytics: Record<string, number>; attempts: AttemptRow[] }>(evalKey);
               if (optimisticStatus) {
                 setEvalAttempt((cur) => cur ? { ...cur, evaluationStatus: optimisticStatus } : cur);
-                setAttempts((cur) => cur.map((x) => x.id === currentAttempt.id ? { ...x, evaluationStatus: optimisticStatus } : x));
+                queryClient.setQueryData<{ analytics: Record<string, number>; attempts: AttemptRow[] }>(evalKey, (cur) =>
+                  cur ? { ...cur, attempts: cur.attempts.map((x) => (x.id === currentAttempt.id ? { ...x, evaluationStatus: optimisticStatus } : x)) } : cur
+                );
               }
               setEvalBusy(busyKey);
               try {
@@ -858,10 +888,7 @@ export function AssessmentsView({ user }: { user: SessionUser }) {
                 toast.success(successMsg);
                 void load();
               } catch (err) {
-                if (optimisticStatus) {
-                  setEvalAttempt(prevCurrent);
-                  setAttempts(prevAttempts);
-                }
+                if (prevEval) queryClient.setQueryData(evalKey, prevEval);
                 toast.error(err instanceof Error ? err.message : "Evaluation update failed");
               } finally {
                 setEvalBusy(null);
@@ -935,11 +962,11 @@ export function AssessmentsView({ user }: { user: SessionUser }) {
                   })}
                 </div>
 
-                {evalAttempt.activityLogs.length > 0 && (
+                {currentAttempt.activityLogs.length > 0 && (
                   <div className="rounded-lg border p-3">
-                    <p className="mb-1.5 font-semibold">Technical Activity Events ({evalAttempt.activityLogs.length})</p>
+                    <p className="mb-1.5 font-semibold">Technical Activity Events ({currentAttempt.activityLogs.length})</p>
                     <div className="max-h-32 space-y-1 overflow-y-auto text-[11px] text-muted-foreground">
-                      {evalAttempt.activityLogs.map((l) => (
+                      {currentAttempt.activityLogs.map((l) => (
                         <div key={l.id}>{new Date(l.createdAt).toLocaleTimeString()} · <strong>{l.eventType}</strong>: {l.detail}</div>
                       ))}
                     </div>

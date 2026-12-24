@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { MessageSquareQuote, Star } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -10,26 +10,15 @@ import { apiClient, InterviewFeedback, SessionUser } from "@/lib/client";
 import { RECOMMENDATION_STYLES } from "@/lib/constants";
 import type { NavState } from "@/components/app-shell";
 
-export function FeedbackView({ onNavigate }: { user: SessionUser; onNavigate: (nav: NavState) => void }) {
-  const [items, setItems] = useState<InterviewFeedback[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-
-  async function load() {
-    setLoading(true);
-    setError(null);
-    try {
-      setItems(await apiClient.listFeedback());
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load feedback");
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  useEffect(() => {
-    load();
-  }, []);
+export function FeedbackView({ user, onNavigate }: { user: SessionUser; onNavigate: (nav: NavState) => void }) {
+  const queryClient = useQueryClient();
+  const { data: items = [], isLoading, isError, error, refetch } = useQuery<InterviewFeedback[]>({
+    queryKey: ["feedback", user.organizationId],
+    queryFn: () => apiClient.listFeedback(),
+    placeholderData: keepPreviousData,
+    staleTime: 2 * 60_000,
+    gcTime: 15 * 60_000,
+  });
 
   return (
     <MotionPage className="space-y-5">
@@ -38,10 +27,14 @@ export function FeedbackView({ onNavigate }: { user: SessionUser; onNavigate: (n
         description="Consolidated structured evaluations, competency ratings, and panel recommendations."
       />
 
-      {loading && items.length === 0 ? (
+      {isLoading && items.length === 0 ? (
         <CardsSkeleton count={4} cols="md:grid-cols-2" />
-      ) : error && items.length === 0 ? (
-        <ErrorState title="Could not load interview feedback" message={error} onRetry={load} />
+      ) : isError && items.length === 0 ? (
+        <ErrorState
+          title="Could not load interview feedback"
+          message={error instanceof Error ? error.message : "Failed to load feedback"}
+          onRetry={() => refetch()}
+        />
       ) : items.length === 0 ? (
         <EmptyState
           icon={MessageSquareQuote}
@@ -58,6 +51,16 @@ export function FeedbackView({ onNavigate }: { user: SessionUser; onNavigate: (n
                     <CardTitle className="text-sm">
                       <button
                         className="hover:text-primary hover:underline text-left"
+                        onMouseEnter={() => {
+                          const cid = f.interview?.application.candidate.id;
+                          if (cid) {
+                            void queryClient.prefetchQuery({
+                              queryKey: ["candidate-detail", user.organizationId, cid],
+                              queryFn: () => apiClient.getCandidate(cid),
+                              staleTime: 2 * 60_000,
+                            });
+                          }
+                        }}
                         onClick={() => f.interview && onNavigate({ view: "candidate-detail", candidateId: f.interview.application.candidate.id })}
                       >
                         {f.interview?.application.candidate.name}

@@ -91,6 +91,6 @@ export const POST = async (req: Request) =>
       resourceId: job.id,
       data: { jobCode, title: job.title, status: job.status },
     });
-    invalidateOrgCache(user.organizationId, ["dashboard", "reports"]);
+    invalidateOrgCache(user.organizationId, ["dashboard", "reports", "jobs", "meta"]);
     return json(job, 201);
   });

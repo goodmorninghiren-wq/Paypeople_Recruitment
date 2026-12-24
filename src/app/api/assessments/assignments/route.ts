@@ -2,6 +2,7 @@ import { db } from "@/lib/db";
 import { generateCandidateCredentials, hashTempPassword } from "@/lib/assessment-auth";
 import { sendOrLogEmail } from "@/lib/email";
 import { auditLog, handle, json, readJson, requireAuth, requirePermission, str, num, ApiError } from "@/lib/api";
+import { cachedJsonResponse, invalidateOrgCache } from "@/lib/cache";
 
 function escapeHtml(s: string): string {
   return s.replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch] || ch));
@@ -81,29 +82,41 @@ Window: ${winStr} | Duration: ${params.durationMinutes} min`;
 export const GET = async (req: Request) =>
   handle(async () => {
     const user = await requireAuth(req);
-    const items = await db.virtualInterviewAssignment.findMany({
-      where: { organizationId: user.organizationId },
-      include: {
-        template: { select: { id: true, name: true, department: true, durationMinutes: true, totalMarks: true } },
-        attempts: {
-          orderBy: { attemptNumber: "desc" },
-          take: 1,
-          select: { id: true, status: true, finalScore: true, percentage: true, passStatus: true, evaluationStatus: true, submissionRef: true },
+    return cachedJsonResponse(`org:${user.organizationId}:assessment_assignments:all`, 30, async () => {
+      const items = await db.virtualInterviewAssignment.findMany({
+        where: { organizationId: user.organizationId },
+        include: {
+          template: { select: { id: true, name: true, department: true, durationMinutes: true, totalMarks: true } },
+          attempts: {
+            orderBy: { attemptNumber: "desc" },
+            take: 1,
+            select: { id: true, status: true, finalScore: true, percentage: true, passStatus: true, evaluationStatus: true, submissionRef: true },
+          },
+          _count: { select: { attempts: true, activityLogs: true } },
         },
-        _count: { select: { attempts: true, activityLogs: true } },
-      },
-      orderBy: { createdAt: "desc" },
-    });
+        orderBy: { createdAt: "desc" },
+      });
 
-    const [candidates, jobs] = await Promise.all([
-      db.candidate.findMany({ where: { organizationId: user.organizationId }, select: { id: true, name: true, email: true, candidateCode: true } }),
-      db.job.findMany({ where: { organizationId: user.organizationId }, select: { id: true, title: true, jobCode: true } }),
-    ]);
-    const cMap = new Map(candidates.map((c) => [c.id, c]));
-    const jMap = new Map(jobs.map((j) => [j.id, j]));
+      const candIds = Array.from(new Set(items.map((a) => a.candidateId).filter(Boolean)));
+      const jobIds = Array.from(new Set(items.map((a) => a.jobId).filter(Boolean)));
+      const [candidates, jobs] = await Promise.all([
+        candIds.length
+          ? db.candidate.findMany({
+              where: { organizationId: user.organizationId, id: { in: candIds } },
+              select: { id: true, name: true, email: true, candidateCode: true },
+            })
+          : ([] as { id: string; name: string; email: string; candidateCode: string }[]),
+        jobIds.length
+          ? db.job.findMany({
+              where: { organizationId: user.organizationId, id: { in: jobIds } },
+              select: { id: true, title: true, jobCode: true },
+            })
+          : ([] as { id: string; title: string; jobCode: string }[]),
+      ]);
+      const cMap = new Map(candidates.map((c) => [c.id, c]));
+      const jMap = new Map(jobs.map((j) => [j.id, j]));
 
-    return json(
-      items.map((a) => ({
+      return items.map((a) => ({
         id: a.id,
         title: a.title,
         candidateId: a.candidateId,
@@ -135,8 +148,8 @@ export const GET = async (req: Request) =>
         attemptCount: a._count.attempts,
         activityCount: a._count.activityLogs,
         createdAt: a.createdAt,
-      }))
-    );
+      }));
+    });
   });
 
 export const POST = async (req: Request) =>
@@ -292,6 +305,7 @@ export const POST = async (req: Request) =>
     }
 
     // Plain temp password & URL returned ONLY ONCE upon creation
+    invalidateOrgCache(user.organizationId, ["assessment_assignments", "assessment_templates", "dashboard"]);
     return json({ created }, 201);
   });
 
@@ -307,11 +321,13 @@ export const PUT = async (req: Request) =>
     if (action === "cancel") {
       await db.virtualInterviewAssignment.update({ where: { id }, data: { status: "Cancelled", revokedAt: new Date() } });
       await auditLog({ organizationId: user.organizationId, userId: user.id, userName: user.name, action: "cancel_virtual_interview", entityType: "virtual_interview", entityId: id });
+      invalidateOrgCache(user.organizationId, ["assessment_assignments", "assessment_evaluations", "dashboard"]);
       return json({ ok: true, status: "Cancelled" });
     }
 
     if (action === "revoke") {
       await db.virtualInterviewAssignment.update({ where: { id }, data: { revokedAt: new Date() } });
+      invalidateOrgCache(user.organizationId, ["assessment_assignments", "dashboard"]);
       return json({ ok: true, message: "Credentials revoked" });
     }
 
@@ -409,6 +425,7 @@ export const PUT = async (req: Request) =>
       }
 
       await auditLog({ organizationId: user.organizationId, userId: user.id, userName: user.name, action: "regenerate_interview_credentials", entityType: "virtual_interview", entityId: id });
+      invalidateOrgCache(user.organizationId, ["assessment_assignments", "dashboard"]);
       return json({
         ok: true,
         id: existing.id,
@@ -445,6 +462,7 @@ export const PUT = async (req: Request) =>
           data: { attemptId: activeAttempt.id, assignmentId: id, eventType: "deadline_extended", detail: `Extended by ${extraMins} minutes by ${user.name}` },
         });
       }
+      invalidateOrgCache(user.organizationId, ["assessment_assignments", "assessment_evaluations", "dashboard"]);
       return json({ ok: true, availableUntil: nextUntil });
     }
 

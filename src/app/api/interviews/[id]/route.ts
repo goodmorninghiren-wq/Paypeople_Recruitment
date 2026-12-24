@@ -111,7 +111,7 @@ export const PUT = async (req: Request, ctx: { params: Promise<{ id: string }> }
       resourceId: id,
       data: { status: finalStatus, date: nextDate, time: nextTime },
     });
-    invalidateOrgCache(user.organizationId, ["dashboard", "reports"]);
+    invalidateOrgCache(user.organizationId, ["interviews", "feedback", "dashboard", "reports", "meta", "job_detail"]);
     return json(updated);
   });
 
@@ -122,6 +122,6 @@ export const DELETE = async (req: Request, ctx: { params: Promise<{ id: string }
     const existing = await db.interview.findFirst({ where: { id, organizationId: user.organizationId } });
     if (!existing) throw new ApiError(404, "Interview not found");
     await db.interview.delete({ where: { id } });
-    invalidateOrgCache(user.organizationId, ["dashboard", "reports"]);
+    invalidateOrgCache(user.organizationId, ["interviews", "feedback", "dashboard", "reports", "meta", "job_detail"]);
     return json({ ok: true });
   });

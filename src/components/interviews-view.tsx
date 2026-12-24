@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   CalendarDays,
   CheckCircle2,
@@ -47,9 +48,7 @@ export function InterviewsView({
   onNavigate: (nav: NavState) => void;
   quickCreate?: boolean;
 }) {
-  const [items, setItems] = useState<Interview[]>([]);
-  const [apps, setApps] = useState<Application[]>([]);
-  const [users, setUsers] = useState<OrgUser[]>([]);
+  const queryClient = useQueryClient();
   const [open, setOpen] = useState(Boolean(quickCreate));
   const [appSearch, setAppSearch] = useState("");
   const [scheduling, setScheduling] = useState(false);
@@ -80,6 +79,7 @@ export function InterviewsView({
   const [newDate, setNewDate] = useState("");
   const [newTime, setNewTime] = useState("");
   const [q, setQ] = useState("");
+  const [debouncedQ, setDebouncedQ] = useState("");
   const [statusFilter, setStatusFilter] = useState("upcoming");
   const [typeFilter, setTypeFilter] = useState("all");
   const [interviewerFilter, setInterviewerFilter] = useState("all");
@@ -87,50 +87,74 @@ export function InterviewsView({
   const [dateTo, setDateTo] = useState("");
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(50);
-  const [total, setTotal] = useState(0);
-  const [totalPages, setTotalPages] = useState(1);
-  const [serverInterviewers, setServerInterviewers] = useState<string[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
 
-  async function load(targetPage = page, targetSize = pageSize) {
-    setLoading(true);
-    setLoadError(null);
-    try {
-      const res = await apiClient.listInterviewsPage({
-        q: q.trim() || undefined,
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedQ(q.trim()), q ? 200 : 0);
+    return () => clearTimeout(t);
+  }, [q]);
+
+  const interviewsQueryKey = [
+    "interviews",
+    user.organizationId,
+    { q: debouncedQ, statusFilter, typeFilter, interviewerFilter, dateFrom, dateTo, page, pageSize },
+  ] as const;
+
+  type InterviewPageData = {
+    items: Interview[];
+    total: number;
+    page: number;
+    pageSize: number;
+    totalPages: number;
+    interviewers: string[];
+  };
+
+  const interviewsQuery = useQuery<InterviewPageData>({
+    queryKey: interviewsQueryKey,
+    queryFn: () =>
+      apiClient.listInterviewsPage({
+        q: debouncedQ || undefined,
         status: statusFilter,
         type: typeFilter === "all" ? undefined : typeFilter,
         interviewer: interviewerFilter === "all" ? undefined : interviewerFilter,
         dateFrom: dateFrom || undefined,
         dateTo: dateTo || undefined,
-        page: targetPage,
-        pageSize: targetSize,
-      });
-      setItems(res.items);
-      setTotal(res.total);
-      setTotalPages(res.totalPages);
-      setServerInterviewers(res.interviewers);
-    } catch (err) {
-      setLoadError(err instanceof Error ? err.message : "Failed to load interviews");
-    } finally {
-      setLoading(false);
-    }
-  }
+        page,
+        pageSize,
+      }),
+    placeholderData: keepPreviousData,
+    staleTime: 2 * 60_000,
+    gcTime: 15 * 60_000,
+  });
 
-  useEffect(() => {
-    Promise.all([apiClient.listApplications(), apiClient.listUsers()]).then(([a, u]) => {
-      setApps(a);
-      setUsers(u);
-    });
-  }, []);
+  // Lazy-load compact applications & team users only when Schedule modal is opened
+  const appsQuery = useQuery<Application[]>({
+    queryKey: ["applications", user.organizationId, "compact-picker"],
+    queryFn: () => apiClient.listApplications({ compact: true }),
+    enabled: open,
+    staleTime: 2 * 60_000,
+    gcTime: 10 * 60_000,
+  });
+  const usersQuery = useQuery<OrgUser[]>({
+    queryKey: ["org-users", user.organizationId],
+    queryFn: () => apiClient.listUsers(),
+    enabled: open,
+    staleTime: 5 * 60_000,
+    gcTime: 15 * 60_000,
+  });
 
-  useEffect(() => {
-    const t = setTimeout(() => {
-      load(page, pageSize);
-    }, q ? 200 : 0);
-    return () => clearTimeout(t);
-  }, [q, statusFilter, typeFilter, interviewerFilter, dateFrom, dateTo, page, pageSize]);
+  const items = interviewsQuery.data?.items ?? [];
+  const total = interviewsQuery.data?.total ?? 0;
+  const totalPages = interviewsQuery.data?.totalPages ?? 1;
+  const serverInterviewers = interviewsQuery.data?.interviewers ?? [];
+  const apps = appsQuery.data ?? [];
+  const users = usersQuery.data ?? [];
+  const loading = interviewsQuery.isLoading;
+  const refreshing = interviewsQuery.isFetching;
+  const loadError = interviewsQuery.isError
+    ? interviewsQuery.error instanceof Error
+      ? interviewsQuery.error.message
+      : "Failed to load interviews"
+    : null;
 
   const filteredApps = useMemo(() => {
     const needle = appSearch.trim().toLowerCase();
@@ -155,9 +179,9 @@ export function InterviewsView({
     setScheduling(true);
     try {
       const created = await apiClient.createInterview(form);
-      // Instant UI update: prepend created interview without waiting for reload
-      setItems((prev) => [created, ...prev]);
-      setTotal((t) => t + 1);
+      queryClient.setQueryData<InterviewPageData>(interviewsQueryKey, (cur) =>
+        cur ? { ...cur, items: [created, ...cur.items], total: cur.total + 1 } : cur
+      );
       setOpen(false);
       setAppSearch("");
       toast.success(
@@ -169,7 +193,8 @@ export function InterviewsView({
             ? "Interview scheduled! Invite queued."
             : "Interview scheduled!"
       );
-      void load(page, pageSize);
+      void queryClient.invalidateQueries({ queryKey: ["interviews"] });
+      void queryClient.invalidateQueries({ queryKey: ["dashboard"] });
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Failed to schedule");
     } finally {
@@ -178,20 +203,27 @@ export function InterviewsView({
   }
 
   async function cancelInterviewInstant(i: Interview) {
-    const prev = items;
-    // 0ms optimistic update
-    setItems((list) =>
-      statusFilter === "upcoming"
-        ? list.filter((x) => x.id !== i.id)
-        : list.map((x) => (x.id === i.id ? { ...x, status: "Cancelled" } : x))
-    );
-    if (statusFilter === "upcoming") setTotal((t) => Math.max(0, t - 1));
+    const prev = queryClient.getQueryData<InterviewPageData>(interviewsQueryKey);
+    // 0ms optimistic cache update
+    queryClient.setQueryData<InterviewPageData>(interviewsQueryKey, (cur) => {
+      if (!cur) return cur;
+      const nextItems =
+        statusFilter === "upcoming"
+          ? cur.items.filter((x) => x.id !== i.id)
+          : cur.items.map((x) => (x.id === i.id ? { ...x, status: "Cancelled" } : x));
+      return {
+        ...cur,
+        items: nextItems,
+        total: statusFilter === "upcoming" ? Math.max(0, cur.total - 1) : cur.total,
+      };
+    });
     toast.success("Interview cancelled");
     try {
       await apiClient.updateInterview(i.id, { status: "Cancelled" });
-      void load(page, pageSize);
+      void queryClient.invalidateQueries({ queryKey: ["interviews"] });
+      void queryClient.invalidateQueries({ queryKey: ["dashboard"] });
     } catch (err) {
-      setItems(prev);
+      if (prev) queryClient.setQueryData(interviewsQueryKey, prev);
       toast.error(err instanceof Error ? err.message : "Could not cancel interview");
     }
   }
@@ -199,19 +231,25 @@ export function InterviewsView({
   async function rescheduleInstant() {
     if (!rescheduleItem || rescheduling) return;
     const target = rescheduleItem;
-    const prev = items;
+    const prev = queryClient.getQueryData<InterviewPageData>(interviewsQueryKey);
     setRescheduling(true);
     // 0ms optimistic update + immediate modal close
-    setItems((list) =>
-      list.map((x) => (x.id === target.id ? { ...x, date: newDate, time: newTime, status: "Rescheduled" } : x))
+    queryClient.setQueryData<InterviewPageData>(interviewsQueryKey, (cur) =>
+      cur
+        ? {
+            ...cur,
+            items: cur.items.map((x) => (x.id === target.id ? { ...x, date: newDate, time: newTime, status: "Rescheduled" } : x)),
+          }
+        : cur
     );
     setRescheduleItem(null);
     toast.success("Interview rescheduled");
     try {
       await apiClient.updateInterview(target.id, { date: newDate, time: newTime });
-      void load(page, pageSize);
+      void queryClient.invalidateQueries({ queryKey: ["interviews"] });
+      void queryClient.invalidateQueries({ queryKey: ["dashboard"] });
     } catch (err) {
-      setItems(prev);
+      if (prev) queryClient.setQueryData(interviewsQueryKey, prev);
       toast.error(err instanceof Error ? err.message : "Reschedule failed");
     } finally {
       setRescheduling(false);
@@ -223,6 +261,7 @@ export function InterviewsView({
 
   const resetInterviewFilters = () => {
     setQ("");
+    setDebouncedQ("");
     setStatusFilter("upcoming");
     setTypeFilter("all");
     setInterviewerFilter("all");
@@ -238,8 +277,8 @@ export function InterviewsView({
         description={`${total.toLocaleString()} matching interviews${statusFilter === "upcoming" ? " (default: Upcoming)" : ""} · Google Meet sync & instant scheduling.`}
         actions={
           <>
-            <Button variant="outline" size="sm" onClick={() => load(page, pageSize)}>
-              <RefreshCw className={`mr-1.5 h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} /> Refresh
+            <Button variant="outline" size="sm" onClick={() => interviewsQuery.refetch()}>
+              <RefreshCw className={`mr-1.5 h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} /> Refresh
             </Button>
             {user.role !== "INTERVIEWER" && (
               <Button className="bg-[#2563EB] hover:bg-[#1E3A8A]" onClick={() => setOpen(true)}>
@@ -291,7 +330,7 @@ export function InterviewsView({
       {loading && items.length === 0 ? (
         <TableSkeleton rows={6} cols={7} />
       ) : loadError && items.length === 0 ? (
-        <ErrorState title="Could not load interview calendar" message={loadError} onRetry={() => load(page, pageSize)} />
+        <ErrorState title="Could not load interview calendar" message={loadError} onRetry={() => interviewsQuery.refetch()} />
       ) : filteredItems.length === 0 ? (
         <EmptyState
           icon={CalendarDays}
@@ -325,6 +364,16 @@ export function InterviewsView({
                     </td>
                     <td className="px-3 py-2.5 text-xs">
                       <button
+                        onMouseEnter={() => {
+                          const cid = i.application?.candidate.id;
+                          if (cid) {
+                            void queryClient.prefetchQuery({
+                              queryKey: ["candidate-detail", user.organizationId, cid],
+                              queryFn: () => apiClient.getCandidate(cid),
+                              staleTime: 2 * 60_000,
+                            });
+                          }
+                        }}
                         onClick={() => i.application && onNavigate({ view: "candidate-detail", candidateId: i.application.candidate.id })}
                         className="font-semibold hover:text-primary hover:underline text-left"
                       >
@@ -667,7 +716,9 @@ export function InterviewsView({
                   await apiClient.submitFeedback({ interviewId: fbItem.id, ...fbForm });
                   toast.success("Interview feedback recorded");
                   setFbItem(null);
-                  void load(page, pageSize);
+                  void queryClient.invalidateQueries({ queryKey: ["interviews"] });
+                  void queryClient.invalidateQueries({ queryKey: ["feedback"] });
+                  void queryClient.invalidateQueries({ queryKey: ["dashboard"] });
                 } catch (err) {
                   toast.error(err instanceof Error ? err.message : "Failed to submit feedback");
                 } finally {

@@ -1,27 +1,30 @@
 import { db } from "@/lib/db";
 import { auditLog, handle, json, readJson, requireAuth, requirePermission, str, num, ApiError } from "@/lib/api";
+import { cachedJsonResponse, invalidateOrgCache } from "@/lib/cache";
 
 export const GET = async (req: Request, ctx: { params: Promise<{ id: string }> }) =>
   handle(async () => {
     const user = await requireAuth(req);
     const { id } = await ctx.params;
-    const job = await db.job.findFirst({
-      where: { id, organizationId: user.organizationId },
-      include: {
-        assignedRecruiter: { select: { id: true, name: true } },
-        applications: {
-          include: {
-            candidate: {
-              select: { id: true, name: true, email: true, phone: true, skills: true, experience: true, location: true, source: true },
+    return cachedJsonResponse(`org:${user.organizationId}:job_detail:${id}`, 30, async () => {
+      const job = await db.job.findFirst({
+        where: { id, organizationId: user.organizationId },
+        include: {
+          assignedRecruiter: { select: { id: true, name: true } },
+          applications: {
+            include: {
+              candidate: {
+                select: { id: true, name: true, email: true, phone: true, skills: true, experience: true, location: true, source: true },
+              },
+              interviews: true,
             },
-            interviews: true,
+            orderBy: { updatedAt: "desc" },
           },
-          orderBy: { updatedAt: "desc" },
         },
-      },
+      });
+      if (!job) throw new ApiError(404, "Job not found");
+      return job;
     });
-    if (!job) throw new ApiError(404, "Job not found");
-    return json(job);
   });
 
 export const PUT = async (req: Request, ctx: { params: Promise<{ id: string }> }) =>
@@ -69,6 +72,7 @@ export const PUT = async (req: Request, ctx: { params: Promise<{ id: string }> }
       entityId: id,
       details: { status: updated.status },
     });
+    invalidateOrgCache(user.organizationId, ["jobs", "job_detail", "dashboard", "reports", "meta"]);
     return json(updated);
   });
 
@@ -87,5 +91,6 @@ export const DELETE = async (req: Request, ctx: { params: Promise<{ id: string }
       entityType: "job",
       entityId: id,
     });
+    invalidateOrgCache(user.organizationId, ["jobs", "job_detail", "dashboard", "reports", "meta"]);
     return json({ ok: true });
   });

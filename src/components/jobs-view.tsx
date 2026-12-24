@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, Briefcase, MapPin, Plus, Search, Trash2, Users } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -35,10 +36,7 @@ const EMPTY_JOB = {
 };
 
 export function JobsView({ onNavigate, quickCreate }: { onNavigate: (nav: NavState) => void; quickCreate?: boolean }) {
-  const [jobs, setJobs] = useState<Job[]>([]);
-  const [users, setUsers] = useState<OrgUser[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const queryClient = useQueryClient();
   const [q, setQ] = useState("");
   const [statusFilter, setStatusFilter] = useState("Open");
   const [deptFilter, setDeptFilter] = useState("all");
@@ -49,33 +47,38 @@ export function JobsView({ onNavigate, quickCreate }: { onNavigate: (nav: NavSta
   const [form, setForm] = useState(EMPTY_JOB);
   const [saving, setSaving] = useState(false);
 
-  async function load() {
-    setLoading(true);
-    setLoadError(null);
-    try {
-      const [j, u] = await Promise.all([apiClient.listJobs(), apiClient.listUsers()]);
-      setJobs(j);
-      setUsers(u);
-    } catch (err) {
-      setLoadError(err instanceof Error ? err.message : "Failed to load job openings");
-    } finally {
-      setLoading(false);
-    }
-  }
+  const jobsQuery = useQuery<Job[]>({
+    queryKey: ["jobs", "org"],
+    queryFn: () => apiClient.listJobs(),
+    placeholderData: keepPreviousData,
+    staleTime: 2 * 60_000,
+    gcTime: 15 * 60_000,
+  });
+  // Lazy-load team users only when creating a job requisition
+  const usersQuery = useQuery<OrgUser[]>({
+    queryKey: ["org-users"],
+    queryFn: () => apiClient.listUsers(),
+    enabled: open,
+    staleTime: 5 * 60_000,
+    gcTime: 15 * 60_000,
+  });
 
-  useEffect(() => {
-    load();
-  }, []);
+  const jobs = jobsQuery.data ?? [];
+  const users = usersQuery.data ?? [];
+  const loading = jobsQuery.isLoading;
+  const loadError = jobsQuery.isError ? (jobsQuery.error instanceof Error ? jobsQuery.error.message : "Failed to load job openings") : null;
 
   async function save(e: React.FormEvent) {
     e.preventDefault();
     setSaving(true);
     try {
-      await apiClient.createJob(form);
+      const created = await apiClient.createJob(form);
+      queryClient.setQueryData<Job[]>(["jobs", "org"], (prev) => (prev ? [created, ...prev] : [created]));
       toast.success("Job requisition created");
       setOpen(false);
       setForm(EMPTY_JOB);
-      load();
+      void queryClient.invalidateQueries({ queryKey: ["jobs"] });
+      void queryClient.invalidateQueries({ queryKey: ["dashboard"] });
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Failed to create job");
     } finally {
@@ -169,7 +172,7 @@ export function JobsView({ onNavigate, quickCreate }: { onNavigate: (nav: NavSta
       {loading && jobs.length === 0 ? (
         <TableSkeleton rows={6} cols={9} />
       ) : loadError && jobs.length === 0 ? (
-        <ErrorState title="Could not load job openings" message={loadError} onRetry={load} />
+        <ErrorState title="Could not load job openings" message={loadError} onRetry={() => jobsQuery.refetch()} />
       ) : filtered.length === 0 ? (
         <EmptyState
           icon={Briefcase}
@@ -201,6 +204,13 @@ export function JobsView({ onNavigate, quickCreate }: { onNavigate: (nav: NavSta
                   <tr
                     key={j.id}
                     tabIndex={0}
+                    onMouseEnter={() => {
+                      void queryClient.prefetchQuery({
+                        queryKey: ["job-detail", j.id],
+                        queryFn: () => apiClient.getJob(j.id),
+                        staleTime: 2 * 60_000,
+                      });
+                    }}
                     onClick={() => onNavigate({ view: "job-detail", jobId: j.id })}
                     onKeyDown={(e) => e.key === "Enter" && onNavigate({ view: "job-detail", jobId: j.id })}
                     className="cursor-pointer transition-colors hover:bg-muted/40 focus-visible:bg-muted/50 focus-visible:outline-none"
@@ -313,14 +323,30 @@ export function JobsView({ onNavigate, quickCreate }: { onNavigate: (nav: NavSta
 }
 
 export function JobDetailView({ jobId, onNavigate }: { jobId: string; onNavigate: (nav: NavState) => void }) {
-  const [job, setJob] = useState<JobDetail | null>(null);
+  const queryClient = useQueryClient();
+  const { data: job, isLoading, isError, error, refetch } = useQuery<JobDetail>({
+    queryKey: ["job-detail", jobId],
+    queryFn: () => apiClient.getJob(jobId),
+    staleTime: 2 * 60_000,
+    gcTime: 15 * 60_000,
+  });
 
-  async function load() {
-    setJob(await apiClient.getJob(jobId));
+  if (isLoading && !job) return <ProfileSkeleton />;
+  if (isError && !job) {
+    return (
+      <MotionPage className="space-y-4">
+        <Button variant="ghost" size="sm" onClick={() => onNavigate({ view: "jobs" })}>
+          <ArrowLeft className="mr-1.5 h-4 w-4" /> Back to Jobs
+        </Button>
+        <ErrorState
+          title="Could not load job requisition"
+          message={error instanceof Error ? error.message : "Failed to load job details"}
+          onRetry={() => refetch()}
+        />
+      </MotionPage>
+    );
   }
-  useEffect(() => { load(); }, [jobId]);
-
-  if (!job) return <ProfileSkeleton />;
+  if (!job) return null;
 
   return (
     <MotionPage className="space-y-5">
@@ -342,13 +368,16 @@ export function JobDetailView({ jobId, onNavigate }: { jobId: string; onNavigate
             value={job.status}
             onValueChange={async (status) => {
               const prev = job;
-              setJob({ ...job, status });
+              queryClient.setQueryData<JobDetail>(["job-detail", jobId], (cur) => (cur ? { ...cur, status } : cur));
+              queryClient.setQueryData<Job[]>(["jobs", "org"], (cur) => cur?.map((j) => (j.id === job.id ? { ...j, status } : j)));
               toast.success(`Status updated to ${status}`);
               try {
                 await apiClient.updateJob(job.id, { status });
-                void load();
+                void queryClient.invalidateQueries({ queryKey: ["job-detail", jobId] });
+                void queryClient.invalidateQueries({ queryKey: ["jobs"] });
+                void queryClient.invalidateQueries({ queryKey: ["dashboard"] });
               } catch (err) {
-                setJob(prev);
+                queryClient.setQueryData(["job-detail", jobId], prev);
                 toast.error(err instanceof Error ? err.message : "Could not update status");
               }
             }}
@@ -362,6 +391,10 @@ export function JobDetailView({ jobId, onNavigate }: { jobId: string; onNavigate
             className="text-destructive"
             onClick={async () => {
               await apiClient.deleteJob(job.id);
+              queryClient.setQueryData<Job[]>(["jobs", "org"], (cur) => cur?.filter((j) => j.id !== job.id));
+              queryClient.removeQueries({ queryKey: ["job-detail", jobId] });
+              void queryClient.invalidateQueries({ queryKey: ["jobs"] });
+              void queryClient.invalidateQueries({ queryKey: ["dashboard"] });
               toast.success("Job deleted");
               onNavigate({ view: "jobs" });
             }}

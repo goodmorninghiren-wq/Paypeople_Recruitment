@@ -81,7 +81,8 @@ export function DashboardView({
         Object.fromEntries(Object.entries(filters).map(([k, v]) => [k, v || undefined]))
       ),
     placeholderData: keepPreviousData,
-    staleTime: 25_000,
+    staleTime: 2 * 60_000,
+    gcTime: 15 * 60_000,
   });
 
   if (isLoading && !data) {

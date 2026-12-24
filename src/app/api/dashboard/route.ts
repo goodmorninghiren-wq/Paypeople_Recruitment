@@ -17,7 +17,7 @@ export const GET = async (req: Request) =>
 
     const cacheKey = `org:${orgId}:dashboard:${from}|${to}|${department}|${jobId}|${recruiterId}|${source}|${status}`;
 
-    return cachedJsonResponse(cacheKey, 25, async () => {
+    return cachedJsonResponse(cacheKey, 45, async () => {
       const appWhere: Record<string, unknown> = { organizationId: orgId };
       if (jobId) appWhere.jobId = jobId;
       if (source) appWhere.source = source;
@@ -39,11 +39,11 @@ export const GET = async (req: Request) =>
       const [
         stages,
         allJobs,
-        candidates,
+        totalCandidatesCount,
         applications,
-        interviews,
-        offers,
-        joiningRecords,
+        interviewStatusGroups,
+        offerStatusGroups,
+        joiningStatusGroups,
         recruiters,
         recentHistory,
         upcomingInterviewsList,
@@ -58,13 +58,13 @@ export const GET = async (req: Request) =>
           select: { id: true, title: true, department: true, status: true, assignedRecruiterId: true },
           orderBy: { title: "asc" },
         }),
-        db.candidate.findMany({
+        // Aggregate count instead of transferring 1,000+ { id, name } candidate rows
+        db.candidate.count({
           where: {
             organizationId: orgId,
             ...(source ? { source } : {}),
             ...(recruiterId ? { assignedRecruiterId: recruiterId } : {}),
           },
-          select: { id: true, name: true },
         }),
         db.application.findMany({
           where: appWhere,
@@ -78,27 +78,31 @@ export const GET = async (req: Request) =>
             updatedAt: true,
           },
         }),
-        db.interview.findMany({
+        // Push status aggregations down to PostgreSQL instead of fetching all rows
+        db.interview.groupBy({
+          by: ["status"],
           where: {
             organizationId: orgId,
             ...(from || to ? { date: { ...(from ? { gte: from } : {}), ...(to ? { lte: to } : {}) } } : {}),
           },
-          select: { status: true },
+          _count: { _all: true },
         }),
-        db.offer.findMany({
+        db.offer.groupBy({
+          by: ["status"],
           where: {
             organizationId: orgId,
             ...(jobId ? { jobId } : {}),
           },
-          select: { status: true },
+          _count: { _all: true },
         }),
-        db.joiningRecord.findMany({
+        db.joiningRecord.groupBy({
+          by: ["status"],
           where: {
             organizationId: orgId,
             ...(jobId ? { jobId } : {}),
             ...(department ? { department } : {}),
           },
-          select: { status: true },
+          _count: { _all: true },
         }),
         db.user.findMany({
           where: { organizationId: orgId, role: { in: ["RECRUITER", "RECRUITMENT_MANAGER", "HR_ADMIN", "ORG_ADMIN"] } },
@@ -176,8 +180,16 @@ export const GET = async (req: Request) =>
         }),
       ]);
 
+      const assessmentCandIds = Array.from(new Set(upcomingAssessmentsList.map((a) => a.candidateId).filter(Boolean)));
+      const assessmentCandidates = assessmentCandIds.length
+        ? await db.candidate.findMany({
+            where: { organizationId: orgId, id: { in: assessmentCandIds } },
+            select: { id: true, name: true },
+          })
+        : [];
+
       const jobTitleMap = new Map(allJobs.map((j) => [j.id, j.title]));
-      const candNameMap = new Map(candidates.map((c) => [c.id, c.name]));
+      const candNameMap = new Map(assessmentCandidates.map((c) => [c.id, c.name]));
       const jobs = allJobs.filter((j) => {
         if (department && j.department !== department) return false;
         if (recruiterId && j.assignedRecruiterId !== recruiterId) return false;
@@ -196,10 +208,17 @@ export const GET = async (req: Request) =>
       const countStage = (names: string[]) =>
         names.reduce((sum, n) => sum + (stageLowerCount.get(n.toLowerCase()) ?? 0), 0);
 
-      const offersReleased = offers.filter((o) => ["Released", "Accepted", "Rejected", "Expired"].includes(o.status)).length;
-      const offersAccepted = offers.filter((o) => o.status === "Accepted").length;
-      const interviewsScheduled = interviews.filter((i) => i.status === "Scheduled" || i.status === "Rescheduled").length;
-      const interviewsCompleted = interviews.filter((i) => i.status === "Completed").length;
+      const offerCount = (statuses: string[]) =>
+        offerStatusGroups.reduce((s, g) => (statuses.includes(g.status) ? s + g._count._all : s), 0);
+      const interviewCount = (statuses: string[]) =>
+        interviewStatusGroups.reduce((s, g) => (statuses.includes(g.status) ? s + g._count._all : s), 0);
+      const joiningCount = (statuses: string[]) =>
+        joiningStatusGroups.reduce((s, g) => (statuses.includes(g.status) ? s + g._count._all : s), 0);
+
+      const offersReleased = offerCount(["Released", "Accepted", "Rejected", "Expired"]);
+      const offersAccepted = offerCount(["Accepted"]);
+      const interviewsScheduled = interviewCount(["Scheduled", "Rescheduled"]);
+      const interviewsCompleted = interviewCount(["Completed"]);
       const joined = applications.filter((a) => a.stage === "Joined" || a.status === "Joined").length;
       const selected = applications.filter((a) =>
         ["Selected", "Offer Preparation", "Offer Released", "Offer Accepted", "Joining Formalities", "Joined"].includes(a.stage)
@@ -208,7 +227,7 @@ export const GET = async (req: Request) =>
       const onHold = applications.filter((a) => a.stage === "On Hold" || a.status === "On Hold").length;
       const dropouts =
         applications.filter((a) => a.stage === "Withdrawn" || a.status === "Withdrawn").length +
-        joiningRecords.filter((j) => j.status === "Did Not Join").length;
+        joiningCount(["Did Not Join"]);
 
       // Real average time to hire (0 when no hires yet — no fabricated fallback)
       const hiredApps = applications.filter((a) => a.stage === "Joined" || a.status === "Joined");
@@ -302,7 +321,7 @@ export const GET = async (req: Request) =>
 
       return {
         stats: {
-          totalCandidates: candidates.length,
+          totalCandidates: totalCandidatesCount,
           newApplications: countStage(["Application Received"]),
           activeJobOpenings: jobs.filter((j) => j.status === "Open").length,
           underScreening: countStage(["Resume Screening"]),
