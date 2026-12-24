@@ -24,6 +24,8 @@ import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { EmptyState, ErrorState, FilterBar, MetricCard, MotionPage, PageHeader } from "@/components/design/primitives";
+import { TableSkeleton } from "@/components/design/skeletons";
 import {
   CreateOfferDialog,
   OfferLetterPreviewDialog,
@@ -56,11 +58,13 @@ export function OffersView({
   const [statusFilter, setStatusFilter] = useState("active_offers");
   const [deptFilter, setDeptFilter] = useState("all");
   const [busyOfferId, setBusyOfferId] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const canManageTemplates = ["SUPER_ADMIN", "ORG_ADMIN", "HR_ADMIN", "RECRUITMENT_MANAGER"].includes(user.role);
 
   async function load() {
     setLoading(true);
+    setLoadError(null);
     try {
       const [o, a, t] = await Promise.all([
         apiClient.listOffers(),
@@ -71,7 +75,9 @@ export function OffersView({
       setApps(a);
       setTemplates(t);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to load offers");
+      const msg = err instanceof Error ? err.message : "Failed to load offers";
+      setLoadError(msg);
+      toast.error(msg);
     } finally {
       setLoading(false);
     }
@@ -143,56 +149,45 @@ export function OffersView({
   }
 
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight">Offer Management</h1>
-          <p className="text-sm text-muted-foreground">
-            Customisable offer templates, multi-version letters, PDF export &amp; direct email delivery with PDF attached.
-          </p>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <Button variant="outline" size="sm" onClick={load}>
-            <RefreshCw className={`mr-1.5 h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} /> Refresh
-          </Button>
-          {canManageTemplates && (
-            <Button variant="outline" size="sm" onClick={() => setTplStudioOpen(true)}>
-              <Settings2 className="mr-1.5 h-3.5 w-3.5" /> Offer Templates ({templates.length})
+    <MotionPage className="space-y-5">
+      <PageHeader
+        title="Offer Management"
+        description="Customisable offer templates, multi-version letters, PDF export & direct email delivery with PDF attached."
+        actions={
+          <>
+            <Button variant="outline" size="sm" onClick={load}>
+              <RefreshCw className={`mr-1.5 h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} /> Refresh
             </Button>
-          )}
-          <Button
-            size="sm"
-            onClick={() => {
-              setPrefillOffer(null);
-              setCreateOpen(true);
-            }}
-          >
-            <Plus className="mr-1.5 h-4 w-4" /> Create Offer
-          </Button>
-        </div>
-      </div>
+            {canManageTemplates && (
+              <Button variant="outline" size="sm" onClick={() => setTplStudioOpen(true)}>
+                <Settings2 className="mr-1.5 h-3.5 w-3.5" /> Offer Templates ({templates.length})
+              </Button>
+            )}
+            <Button
+              size="sm"
+              className="bg-[#2563EB] hover:bg-[#1E3A8A]"
+              onClick={() => {
+                setPrefillOffer(null);
+                setCreateOpen(true);
+              }}
+            >
+              <Plus className="mr-1.5 h-4 w-4" /> Create Offer
+            </Button>
+          </>
+        }
+      />
 
       {/* KPI STRIP */}
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
-        {[
-          { label: "Total Offers", val: kpis.total },
-          { label: "Drafts / Approval", val: kpis.drafts },
-          { label: "Released", val: kpis.released },
-          { label: "Accepted", val: kpis.accepted },
-          { label: "Acceptance Rate", val: `${kpis.rate}%` },
-        ].map((k) => (
-          <Card key={k.label}>
-            <CardContent className="p-3">
-              <p className="text-[11px] text-muted-foreground">{k.label}</p>
-              <p className="mt-0.5 text-xl font-bold tabular-nums">{k.val}</p>
-            </CardContent>
-          </Card>
-        ))}
+        <MetricCard label="Total Offers" value={loading && offers.length === 0 ? "—" : kpis.total} />
+        <MetricCard label="Drafts / Approval" value={loading && offers.length === 0 ? "—" : kpis.drafts} />
+        <MetricCard label="Released" value={loading && offers.length === 0 ? "—" : kpis.released} />
+        <MetricCard label="Accepted" value={loading && offers.length === 0 ? "—" : kpis.accepted} />
+        <MetricCard label="Acceptance Rate" value={loading && offers.length === 0 ? "—" : `${kpis.rate}%`} />
       </div>
 
       {/* FILTERS */}
-      <Card>
-        <CardContent className="flex flex-wrap items-center gap-2 p-3">
+      <FilterBar className="flex flex-wrap items-center gap-2">
           <div className="relative flex-1 min-w-[200px]">
             <Search className="absolute left-3 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
             <Input
@@ -229,11 +224,26 @@ export function OffersView({
           <span className="ml-auto text-[11px] text-muted-foreground">
             Showing <strong className="text-foreground">{filteredOffers.length}</strong> of {offers.length}
           </span>
-        </CardContent>
-      </Card>
+      </FilterBar>
 
       {/* OFFERS TABLE */}
-      <Card>
+      {loading && offers.length === 0 ? (
+        <TableSkeleton rows={6} cols={7} />
+      ) : loadError && offers.length === 0 ? (
+        <ErrorState title="Could not load offers" message={loadError} onRetry={load} />
+      ) : filteredOffers.length === 0 ? (
+        <EmptyState
+          icon={FileBadge2}
+          title="No offers match the selected filters"
+          description="Create a new versioned offer letter or switch filter status to view historical offers."
+          action={
+            <Button size="sm" variant="outline" onClick={() => { setQ(""); setStatusFilter("all"); setDeptFilter("all"); }}>
+              Show All Offers
+            </Button>
+          }
+        />
+      ) : (
+      <Card className="pp-card overflow-hidden">
         <CardContent className="overflow-x-auto p-0">
           <table className="w-full text-sm">
             <thead className="border-b bg-muted/40 text-left text-xs text-muted-foreground">
@@ -248,15 +258,7 @@ export function OffersView({
               </tr>
             </thead>
             <tbody className="divide-y">
-              {filteredOffers.length === 0 ? (
-                <tr>
-                  <td colSpan={7} className="p-10 text-center text-sm text-muted-foreground">
-                    <FileBadge2 className="mx-auto mb-2 h-8 w-8 opacity-40" />
-                    No offers match the selected filters.
-                  </td>
-                </tr>
-              ) : (
-                filteredOffers.map((o) => (
+              {filteredOffers.map((o) => (
                   <tr key={o.id} className="hover:bg-muted/30">
                     <td className="px-4 py-2.5 text-xs">
                       <button
@@ -353,12 +355,12 @@ export function OffersView({
                       </div>
                     </td>
                   </tr>
-                ))
-              )}
+                ))}
             </tbody>
           </table>
         </CardContent>
       </Card>
+      )}
 
       <CreateOfferDialog
         open={createOpen}
@@ -384,6 +386,6 @@ export function OffersView({
         templates={templates}
         onChanged={load}
       />
-    </div>
+    </MotionPage>
   );
 }

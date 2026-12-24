@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Download, Loader2, Mail, Search, Send } from "lucide-react";
+import { Download, Loader2, Mail, Search, Send, UserCheck } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -9,6 +9,8 @@ import { Badge } from "@/components/ui/badge";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { EmptyState, ErrorState, FilterBar, MotionPage, PageHeader } from "@/components/design/primitives";
+import { CardsSkeleton } from "@/components/design/skeletons";
 import { apiClient, JoiningRecord, SessionUser } from "@/lib/client";
 import { JOINING_STATUSES, JOINING_STATUS_STYLES, TRANSFER_STATUS_STYLES } from "@/lib/constants";
 import type { NavState } from "@/components/app-shell";
@@ -17,6 +19,8 @@ type CheckItem = { label: string; completed: boolean; required: boolean };
 
 export function JoiningView({ onNavigate }: { user: SessionUser; onNavigate: (nav: NavState) => void }) {
   const [items, setItems] = useState<JoiningRecord[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [q, setQ] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
   const [deptFilter, setDeptFilter] = useState("all");
@@ -26,7 +30,15 @@ export function JoiningView({ onNavigate }: { user: SessionUser; onNavigate: (na
   const [sendingId, setSendingId] = useState<string | null>(null);
 
   async function load() {
-    setItems(await apiClient.listJoining());
+    setLoading(true);
+    setLoadError(null);
+    try {
+      setItems(await apiClient.listJoining());
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : "Failed to load joining records");
+    } finally {
+      setLoading(false);
+    }
   }
   useEffect(() => { load(); }, []);
 
@@ -51,21 +63,18 @@ export function JoiningView({ onNavigate }: { user: SessionUser; onNavigate: (na
   });
 
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight">Joining Formalities</h1>
-          <p className="text-sm text-muted-foreground">
-            Showing <span className="font-semibold text-foreground">{filtered.length}</span> of {items.length} joining records · Transfer to Employee Management or export Excel.
-          </p>
-        </div>
-        <a href="/api/integrations/ems/export?format=xls">
-          <Button variant="outline" size="sm"><Download className="mr-1.5 h-3.5 w-3.5" /> Export Joined (Excel)</Button>
-        </a>
-      </div>
+    <MotionPage className="space-y-5">
+      <PageHeader
+        title="Joining Formalities"
+        description={`Showing ${filtered.length} of ${items.length} joining records · Document checklist & Employee Management API transfer.`}
+        actions={
+          <a href="/api/integrations/ems/export?format=xls">
+            <Button variant="outline" size="sm"><Download className="mr-1.5 h-3.5 w-3.5" /> Export Joined (Excel)</Button>
+          </a>
+        }
+      />
 
-      <Card>
-        <CardContent className="flex flex-wrap items-center gap-2 p-3">
+      <FilterBar className="flex flex-wrap items-center gap-2">
           <div className="relative flex-1 min-w-[180px]">
             <Search className="absolute left-3 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
             <Input data-search="true" placeholder="Search candidate, designation… (/)" value={q} onChange={(e) => setQ(e.target.value)} className="h-8 pl-8 text-xs" />
@@ -74,7 +83,7 @@ export function JoiningView({ onNavigate }: { user: SessionUser; onNavigate: (na
             <SelectTrigger className="h-8 w-48 text-xs"><SelectValue /></SelectTrigger>
             <SelectContent>
               <SelectItem value="all">All Statuses</SelectItem>
-              <SelectItem value="in_progress">Pending & In Progress</SelectItem>
+              <SelectItem value="in_progress">Pending &amp; In Progress</SelectItem>
               {JOINING_STATUSES.map((s) => <SelectItem key={s} value={s}>{s}</SelectItem>)}
             </SelectContent>
           </Select>
@@ -96,11 +105,18 @@ export function JoiningView({ onNavigate }: { user: SessionUser; onNavigate: (na
           <Input type="date" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} className="h-8 w-36 text-xs" aria-label="Joining date from" />
           <Input type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)} className="h-8 w-36 text-xs" aria-label="Joining date to" />
           <Button variant="ghost" size="sm" className="h-8 text-xs" onClick={() => { setQ(""); setStatusFilter("all"); setDeptFilter("all"); setSignedFilter("all"); setDateFrom(""); setDateTo(""); }}>Reset</Button>
-        </CardContent>
-      </Card>
+      </FilterBar>
 
-      {filtered.length === 0 ? (
-        <Card><CardContent className="p-10 text-center text-sm text-muted-foreground">No joining records match the selected filters.</CardContent></Card>
+      {loading && items.length === 0 ? (
+        <CardsSkeleton count={4} cols="lg:grid-cols-2" />
+      ) : loadError && items.length === 0 ? (
+        <ErrorState title="Could not load joining records" message={loadError} onRetry={load} />
+      ) : filtered.length === 0 ? (
+        <EmptyState
+          icon={UserCheck}
+          title="No joining records match the selected filters"
+          description="Accepted offers appear here for document verification and Employee Management handoff."
+        />
       ) : (
         <div className="grid gap-4 lg:grid-cols-2">
           {filtered.map((j) => {
@@ -211,6 +227,6 @@ export function JoiningView({ onNavigate }: { user: SessionUser; onNavigate: (na
           })}
         </div>
       )}
-    </div>
+    </MotionPage>
   );
 }

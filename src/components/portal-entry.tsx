@@ -1,20 +1,21 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { apiClient, SessionUser } from "@/lib/client";
+import { LandingPage } from "@/components/landing-page";
 import { LoginView } from "@/components/login-view";
 import { SignupView } from "@/components/signup-view";
 import { AppShell } from "@/components/app-shell";
+import { ShellBootSkeleton } from "@/components/design/skeletons";
 import { parseHrefToNav, type NavState } from "@/lib/routes";
 
-type AuthMode = "signin" | "signup";
+type AuthMode = "landing" | "signin" | "signup";
 
 export function PortalEntry({ initialNav }: { initialNav?: NavState }) {
   const [user, setUser] = useState<SessionUser | null>(null);
   const [loading, setLoading] = useState(true);
-  const [mode, setMode] = useState<AuthMode>("signin");
+  const [mode, setMode] = useState<AuthMode>(() => (initialNav ? "signin" : "landing"));
   const [firstRun, setFirstRun] = useState(false);
   const [resolvedNav, setResolvedNav] = useState<NavState>(initialNav || { view: "dashboard" });
 
@@ -60,7 +61,6 @@ export function PortalEntry({ initialNav }: { initialNav?: NavState }) {
       .then((s) => {
         if (!cancelled) {
           setFirstRun(s.firstRun);
-          if (s.firstRun) setMode("signup");
         }
       })
       .catch(() => {});
@@ -71,15 +71,19 @@ export function PortalEntry({ initialNav }: { initialNav?: NavState }) {
   }, []);
 
   if (loading) {
-    return (
-      <div className="flex min-h-screen flex-col items-center justify-center gap-3">
-        <Loader2 className="h-6 w-6 animate-spin text-primary" />
-        <p className="text-sm text-muted-foreground">Loading paypeople recruitment…</p>
-      </div>
-    );
+    return <ShellBootSkeleton />;
   }
 
   if (!user) {
+    if (mode === "landing") {
+      return (
+        <LandingPage
+          firstRun={firstRun}
+          onSignIn={() => setMode(firstRun ? "signup" : "signin")}
+          onSignUp={() => setMode("signup")}
+        />
+      );
+    }
     if (mode === "signup") {
       return (
         <SignupView
@@ -94,6 +98,7 @@ export function PortalEntry({ initialNav }: { initialNav?: NavState }) {
         onLogin={setUser}
         firstRun={firstRun}
         onSignUp={() => setMode("signup")}
+        onBackToLanding={() => setMode("landing")}
       />
     );
   }
@@ -105,7 +110,10 @@ export function PortalEntry({ initialNav }: { initialNav?: NavState }) {
       onUserChange={setUser}
       onLogout={() => {
         setUser(null);
-        setMode("signin");
+        setMode("landing");
+        if (typeof window !== "undefined") {
+          window.history.replaceState(null, "", "/");
+        }
       }}
     />
   );

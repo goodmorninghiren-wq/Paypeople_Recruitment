@@ -1,6 +1,6 @@
 import { db } from "@/lib/db";
 import { auditLog, handle, json, readJson, recordActivity, requireAuth, requirePermission, str, ApiError } from "@/lib/api";
-import { invalidateOrgCache } from "@/lib/cache";
+import { cachedJsonResponse, invalidateOrgCache } from "@/lib/cache";
 import { emitWebhookEvent } from "@/lib/webhooks";
 
 export const GET = async (req: Request) =>
@@ -16,67 +16,70 @@ export const GET = async (req: Request) =>
     const page = Math.max(1, Number(sp.get("page") || 1));
     const pageSize = Math.min(paginate ? 200 : 500, Math.max(1, Number(sp.get("pageSize") || (paginate ? 50 : 250))));
 
-    const where: Record<string, unknown> = {
-      organizationId: user.organizationId,
-      ...(source ? { source } : {}),
-      ...(recruiterId ? { assignedRecruiterId: recruiterId } : {}),
-      ...(location ? { location: { contains: location } } : {}),
-      ...(hasResume === "with" ? { resume: { not: "" } } : hasResume === "without" ? { resume: "" } : {}),
-      ...(q
-        ? {
-            OR: [
-              { name: { contains: q } },
-              { email: { contains: q } },
-              { phone: { contains: q } },
-              { skills: { contains: q } },
-              { candidateCode: { contains: q } },
-              { currentOrg: { contains: q } },
-            ],
-          }
-        : {}),
-    };
+    const cacheKey = `org:${user.organizationId}:candidates:${paginate ? 1 : 0}|${page}|${pageSize}|${source}|${recruiterId}|${location}|${hasResume}|${q}`;
 
-    if (!paginate) {
-      const items = await db.candidate.findMany({
-        where,
-        include: {
-          assignedRecruiter: { select: { id: true, name: true } },
-          _count: { select: { applications: true, documents: true } },
-        },
-        orderBy: { createdAt: "desc" },
-        skip: (page - 1) * pageSize,
-        take: pageSize,
-      });
-      return json(items);
-    }
+    return cachedJsonResponse(cacheKey, 20, async () => {
+      const where: Record<string, unknown> = {
+        organizationId: user.organizationId,
+        ...(source ? { source } : {}),
+        ...(recruiterId ? { assignedRecruiterId: recruiterId } : {}),
+        ...(location ? { location: { contains: location, mode: "insensitive" } } : {}),
+        ...(hasResume === "with" ? { resume: { not: "" } } : hasResume === "without" ? { resume: "" } : {}),
+        ...(q
+          ? {
+              OR: [
+                { name: { contains: q, mode: "insensitive" } },
+                { email: { contains: q, mode: "insensitive" } },
+                { phone: { contains: q, mode: "insensitive" } },
+                { skills: { contains: q, mode: "insensitive" } },
+                { candidateCode: { contains: q, mode: "insensitive" } },
+                { currentOrg: { contains: q, mode: "insensitive" } },
+              ],
+            }
+          : {}),
+      };
 
-    const [items, total, locRows] = await Promise.all([
-      db.candidate.findMany({
-        where,
-        include: {
-          assignedRecruiter: { select: { id: true, name: true } },
-          _count: { select: { applications: true, documents: true } },
-        },
-        orderBy: { createdAt: "desc" },
-        skip: (page - 1) * pageSize,
-        take: pageSize,
-      }),
-      db.candidate.count({ where }),
-      db.candidate.findMany({
-        where: { organizationId: user.organizationId, location: { not: "" } },
-        select: { location: true },
-        distinct: ["location"],
-        take: 100,
-      }),
-    ]);
+      if (!paginate) {
+        return db.candidate.findMany({
+          where,
+          include: {
+            assignedRecruiter: { select: { id: true, name: true } },
+            _count: { select: { applications: true, documents: true } },
+          },
+          orderBy: { createdAt: "desc" },
+          skip: (page - 1) * pageSize,
+          take: pageSize,
+        });
+      }
 
-    return json({
-      items,
-      total,
-      page,
-      pageSize,
-      totalPages: Math.max(1, Math.ceil(total / pageSize)),
-      locations: locRows.map((r) => r.location).filter(Boolean).sort(),
+      const [items, total, locRows] = await Promise.all([
+        db.candidate.findMany({
+          where,
+          include: {
+            assignedRecruiter: { select: { id: true, name: true } },
+            _count: { select: { applications: true, documents: true } },
+          },
+          orderBy: { createdAt: "desc" },
+          skip: (page - 1) * pageSize,
+          take: pageSize,
+        }),
+        db.candidate.count({ where }),
+        db.candidate.findMany({
+          where: { organizationId: user.organizationId, location: { not: "" } },
+          select: { location: true },
+          distinct: ["location"],
+          take: 100,
+        }),
+      ]);
+
+      return {
+        items,
+        total,
+        page,
+        pageSize,
+        totalPages: Math.max(1, Math.ceil(total / pageSize)),
+        locations: locRows.map((r) => r.location).filter(Boolean).sort(),
+      };
     });
   });
 

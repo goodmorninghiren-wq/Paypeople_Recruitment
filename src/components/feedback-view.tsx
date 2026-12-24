@@ -1,39 +1,63 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Star } from "lucide-react";
+import { MessageSquareQuote, Star } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { EmptyState, ErrorState, MotionPage, PageHeader } from "@/components/design/primitives";
+import { CardsSkeleton } from "@/components/design/skeletons";
 import { apiClient, InterviewFeedback, SessionUser } from "@/lib/client";
 import { RECOMMENDATION_STYLES } from "@/lib/constants";
 import type { NavState } from "@/components/app-shell";
 
 export function FeedbackView({ onNavigate }: { user: SessionUser; onNavigate: (nav: NavState) => void }) {
   const [items, setItems] = useState<InterviewFeedback[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  async function load() {
+    setLoading(true);
+    setError(null);
+    try {
+      setItems(await apiClient.listFeedback());
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to load feedback");
+    } finally {
+      setLoading(false);
+    }
+  }
 
   useEffect(() => {
-    apiClient.listFeedback().then(setItems).catch(() => {});
+    load();
   }, []);
 
   return (
-    <div className="space-y-5">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight">Interview Feedback</h1>
-        <p className="text-sm text-muted-foreground">Consolidated structured evaluations, ratings, and interviewer recommendations.</p>
-      </div>
+    <MotionPage className="space-y-5">
+      <PageHeader
+        title="Interview Feedback"
+        description="Consolidated structured evaluations, competency ratings, and panel recommendations."
+      />
 
-      {items.length === 0 ? (
-        <Card><CardContent className="p-10 text-center text-sm text-muted-foreground">No interview feedback submitted yet. Open Interview Calendar to evaluate a candidate.</CardContent></Card>
+      {loading && items.length === 0 ? (
+        <CardsSkeleton count={4} cols="md:grid-cols-2" />
+      ) : error && items.length === 0 ? (
+        <ErrorState title="Could not load interview feedback" message={error} onRetry={load} />
+      ) : items.length === 0 ? (
+        <EmptyState
+          icon={MessageSquareQuote}
+          title="No interview feedback submitted yet"
+          description="Open Interview Calendar to record interviewer scores, strengths, and hiring recommendations."
+        />
       ) : (
         <div className="grid gap-4 md:grid-cols-2">
           {items.map((f) => (
-            <Card key={f.id}>
+            <Card key={f.id} className="pp-card pp-card-hover">
               <CardHeader className="pb-2">
                 <div className="flex items-start justify-between gap-2">
                   <div>
                     <CardTitle className="text-sm">
                       <button
-                        className="hover:text-primary hover:underline"
+                        className="hover:text-primary hover:underline text-left"
                         onClick={() => f.interview && onNavigate({ view: "candidate-detail", candidateId: f.interview.application.candidate.id })}
                       >
                         {f.interview?.application.candidate.name}
@@ -49,10 +73,10 @@ export function FeedbackView({ onNavigate }: { user: SessionUser; onNavigate: (n
                 </div>
               </CardHeader>
               <CardContent className="space-y-3 text-xs">
-                <div className="flex items-center gap-1.5 rounded-md bg-muted/40 px-2.5 py-1.5">
+                <div className="flex items-center gap-1.5 rounded-lg bg-muted/50 px-2.5 py-1.5">
                   <Star className="h-3.5 w-3.5 fill-amber-400 text-amber-400" />
-                  <span className="font-bold">{f.overallRating}/5</span>
-                  <span className="ml-auto text-[11px] text-muted-foreground">
+                  <span className="font-bold tabular-nums">{f.overallRating}/5</span>
+                  <span className="ml-auto text-[11px] text-muted-foreground tabular-nums">
                     Tech {f.technicalScore} · Comm {f.communicationScore} · PS {f.problemSolvingScore} · Exp {f.experienceScore} · Skills {f.skillsScore}
                   </span>
                 </div>
@@ -64,6 +88,6 @@ export function FeedbackView({ onNavigate }: { user: SessionUser; onNavigate: (n
           ))}
         </div>
       )}
-    </div>
+    </MotionPage>
   );
 }

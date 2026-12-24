@@ -1,14 +1,16 @@
 import { db } from "@/lib/db";
 import { auditLog, handle, json, readJson, requireAuth, requirePermission, str, num, ApiError } from "@/lib/api";
+import { cachedJsonResponse, invalidateOrgCache } from "@/lib/cache";
 
 export const GET = async (req: Request) =>
   handle(async () => {
     const user = await requireAuth(req);
-    const stages = await db.pipelineStage.findMany({
-      where: { organizationId: user.organizationId },
-      orderBy: [{ order: "asc" }, { createdAt: "asc" }],
+    return cachedJsonResponse(`org:${user.organizationId}:pipeline_stages`, 60, async () => {
+      return db.pipelineStage.findMany({
+        where: { organizationId: user.organizationId },
+        orderBy: [{ order: "asc" }, { createdAt: "asc" }],
+      });
     });
-    return json(stages);
   });
 
 export const POST = async (req: Request) =>
@@ -47,6 +49,7 @@ export const POST = async (req: Request) =>
       entityId: stage.id,
       details: { name },
     });
+    await invalidateOrgCache(user.organizationId);
     return json(stage, 201);
   });
 
@@ -78,6 +81,7 @@ export const PUT = async (req: Request) =>
         entityType: "pipeline_stage",
         details: { count: ids.length },
       });
+      await invalidateOrgCache(user.organizationId);
       return json(updated);
     }
 
@@ -124,6 +128,7 @@ export const PUT = async (req: Request) =>
       entityId: id,
       details: { from: existing.name, to: nextName, movedApplications },
     });
+    await invalidateOrgCache(user.organizationId);
     return json({ ...updated, movedApplications });
   });
 
@@ -174,5 +179,6 @@ export const DELETE = async (req: Request) =>
       entityId: id,
       details: { name: existing.name, movedApplications: appCount },
     });
+    await invalidateOrgCache(user.organizationId);
     return json({ ok: true, movedApplications: appCount });
   });

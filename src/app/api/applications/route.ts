@@ -1,7 +1,7 @@
 import { db } from "@/lib/db";
 import { statusForStage } from "@/lib/constants";
 import { createNotification, handle, json, readJson, recordActivity, requireAuth, requirePermission, str, ApiError } from "@/lib/api";
-import { invalidateOrgCache } from "@/lib/cache";
+import { cachedJsonResponse, invalidateOrgCache } from "@/lib/cache";
 import { emitWebhookEvent } from "@/lib/webhooks";
 
 export const GET = async (req: Request) =>
@@ -11,31 +11,33 @@ export const GET = async (req: Request) =>
     const jobId = sp.get("jobId") || "";
     const candidateId = sp.get("candidateId") || "";
     const stage = sp.get("stage") || "";
+    const cacheKey = `org:${user.organizationId}:applications:${jobId}|${candidateId}|${stage}`;
 
-    const apps = await db.application.findMany({
-      where: {
-        organizationId: user.organizationId,
-        ...(jobId ? { jobId } : {}),
-        ...(candidateId ? { candidateId } : {}),
-        ...(stage ? { stage } : {}),
-      },
-      include: {
-        candidate: {
-          select: {
-            id: true, candidateCode: true, name: true, email: true, phone: true,
-            skills: true, experience: true, totalExperience: true, location: true,
-            resume: true, resumeName: true, source: true,
+    return cachedJsonResponse(cacheKey, 20, async () => {
+      return db.application.findMany({
+        where: {
+          organizationId: user.organizationId,
+          ...(jobId ? { jobId } : {}),
+          ...(candidateId ? { candidateId } : {}),
+          ...(stage ? { stage } : {}),
+        },
+        include: {
+          candidate: {
+            select: {
+              id: true, candidateCode: true, name: true, email: true, phone: true,
+              skills: true, experience: true, totalExperience: true, location: true,
+              resume: true, resumeName: true, source: true,
+            },
           },
+          job: {
+            select: { id: true, jobCode: true, title: true, department: true, location: true, employmentType: true, status: true },
+          },
+          history: { orderBy: { changedAt: "desc" }, take: 10 },
+          interviews: { orderBy: { date: "desc" }, take: 3 },
         },
-        job: {
-          select: { id: true, jobCode: true, title: true, department: true, location: true, employmentType: true, status: true },
-        },
-        history: { orderBy: { changedAt: "desc" }, take: 10 },
-        interviews: { orderBy: { date: "desc" }, take: 3 },
-      },
-      orderBy: { updatedAt: "desc" },
+        orderBy: { updatedAt: "desc" },
+      });
     });
-    return json(apps);
   });
 
 export const POST = async (req: Request) =>

@@ -1,23 +1,31 @@
 import type { Metadata, Viewport } from "next";
-import { Geist, Geist_Mono } from "next/font/google";
-import { ThemeProvider } from "next-themes";
+import { Geist_Mono, Inter, Plus_Jakarta_Sans } from "next/font/google";
 import "./globals.css";
+import { AppProviders } from "@/components/providers";
 import { Toaster } from "@/components/ui/sonner";
 
-const geistSans = Geist({
-  variable: "--font-geist-sans",
+const inter = Inter({
+  variable: "--font-inter",
   subsets: ["latin"],
+  display: "swap",
+});
+
+const jakarta = Plus_Jakarta_Sans({
+  variable: "--font-jakarta",
+  subsets: ["latin"],
+  display: "swap",
 });
 
 const geistMono = Geist_Mono({
   variable: "--font-geist-mono",
   subsets: ["latin"],
+  display: "swap",
 });
 
 export const metadata: Metadata = {
-  title: "paypeople recruitment — by hksworkspace",
+  title: "Paypeople — Recruitment & Virtual Assessment Platform | HKS Workspace",
   description:
-    "paypeople recruitment by hksworkspace — standalone multi-tenant Recruitment Management SaaS for jobs, candidates, pipeline, interviews, offers, joining, and Employee Management API transfer.",
+    "Paypeople Recruitment by HKS Workspace — standalone enterprise Recruitment Management SaaS for jobs, candidates, pipeline, interviews, assessments, offers, joining, and Employee Management API transfer.",
   icons: {
     icon: [
       { url: "/favicon.ico", sizes: "48x48" },
@@ -31,7 +39,7 @@ export const metadata: Metadata = {
 export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
-  themeColor: "#06a2f5",
+  themeColor: "#172554",
 };
 
 export default function RootLayout({
@@ -42,12 +50,12 @@ export default function RootLayout({
   return (
     <html lang="en" suppressHydrationWarning>
       <body
-        className={`${geistSans.variable} ${geistMono.variable} antialiased bg-background text-foreground`}
+        className={`${inter.variable} ${jakarta.variable} ${geistMono.variable} antialiased bg-background text-foreground`}
       >
-        <ThemeProvider attribute="class" defaultTheme="light" enableSystem>
+        <AppProviders>
           {children}
           <Toaster position="top-right" richColors closeButton />
-        </ThemeProvider>
+        </AppProviders>
       </body>
     </html>
   );

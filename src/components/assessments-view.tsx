@@ -41,6 +41,8 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { MotionPage, PageHeader } from "@/components/design/primitives";
+import { AssessmentSkeleton } from "@/components/design/skeletons";
 import { apiClient, Candidate, Job, SessionUser } from "@/lib/client";
 
 type Template = StudioTemplate;
@@ -309,33 +311,36 @@ export function AssessmentsView({ user }: { user: SessionUser }) {
     }
   }
 
+  if (loading && templates.length === 0 && assignments.length === 0) {
+    return <AssessmentSkeleton />;
+  }
+
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight">Virtual Interviews &amp; Assessments</h1>
-          <p className="text-sm text-muted-foreground">
-            Create question templates, assign timed assessments with email credentials, monitor attempts &amp; auto-grade results.
-          </p>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <Button variant="outline" size="sm" onClick={() => load()}>
-            <RefreshCw className={`mr-1.5 h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} /> Refresh
-          </Button>
-          <Button variant="outline" size="sm" onClick={() => { setTab("templates"); setTplOpen(true); }}>
-            <Plus className="mr-1.5 h-3.5 w-3.5" /> New Template
-          </Button>
-          <Button
-            size="sm"
-            onClick={() => {
-              setPrefillTpl(null);
-              setAssignOpen(true);
-            }}
-          >
-            <Video className="mr-1.5 h-3.5 w-3.5" /> Assign Virtual Interview
-          </Button>
-        </div>
-      </div>
+    <MotionPage className="space-y-5">
+      <PageHeader
+        title="Virtual Interviews & Assessments"
+        description="Create question templates, assign timed assessments with email credentials, monitor attempts & auto-grade results."
+        actions={
+          <>
+            <Button variant="outline" size="sm" onClick={() => load()}>
+              <RefreshCw className={`mr-1.5 h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} /> Refresh
+            </Button>
+            <Button variant="outline" size="sm" onClick={() => { setTab("templates"); setTplOpen(true); }}>
+              <Plus className="mr-1.5 h-3.5 w-3.5" /> New Template
+            </Button>
+            <Button
+              size="sm"
+              className="bg-[#2563EB] hover:bg-[#1E3A8A]"
+              onClick={() => {
+                setPrefillTpl(null);
+                setAssignOpen(true);
+              }}
+            >
+              <Video className="mr-1.5 h-3.5 w-3.5" /> Assign Virtual Interview
+            </Button>
+          </>
+        }
+      />
 
       <Tabs value={tab} onValueChange={setTab}>
         <TabsList className="flex-wrap">
@@ -945,6 +950,6 @@ export function AssessmentsView({ user }: { user: SessionUser }) {
           })()}
         </DialogContent>
       </Dialog>
-    </div>
+    </MotionPage>
   );
 }

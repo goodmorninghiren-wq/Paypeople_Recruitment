@@ -359,6 +359,7 @@ export type DashboardData = {
     selectionRatio: number;
     offerAcceptanceRatio: number;
     totalApplications: number;
+    pendingAssessments?: number;
   };
   pipelineStages: string[];
   pipeline: Record<string, number>;
@@ -383,6 +384,38 @@ export type DashboardData = {
     newStage: string;
     changedByName: string;
     changedAt: string;
+  }[];
+  upcomingInterviews?: {
+    id: string;
+    candidateId: string;
+    candidate: string;
+    job: string;
+    roundName: string;
+    interviewType: string;
+    interviewer: string;
+    date: string;
+    time: string;
+    status: string;
+    meetingLink: string;
+  }[];
+  recentApplications?: {
+    id: string;
+    candidateId: string;
+    candidate: string;
+    job: string;
+    stage: string;
+    source: string;
+    appliedAt: string;
+  }[];
+  upcomingAssessments?: {
+    id: string;
+    title: string;
+    templateName: string;
+    candidate: string;
+    job: string;
+    availableFrom: string;
+    durationMinutes: number;
+    status: string;
   }[];
 };
 
@@ -422,26 +455,64 @@ export type AuditLogEntry = { id: string; userName: string; action: string; enti
 
 export class ApiClientError extends Error {}
 
+const inflightGets = new Map<string, Promise<unknown>>();
+const getResponseCache = new Map<string, { data: unknown; expiresAt: number }>();
+const CLIENT_GET_TTL_MS = 8_000;
+
+export function invalidateClientCache() {
+  getResponseCache.clear();
+}
+
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(path, {
-    ...init,
-    headers:
-      init?.body && !(init.body instanceof FormData)
-        ? { "Content-Type": "application/json", ...init?.headers }
-        : init?.headers,
-    cache: "no-store",
-  });
-  if (!res.ok) {
-    let message = `Request failed (${res.status})`;
-    try {
-      const data = await res.json();
-      if (data?.error) message = data.error;
-    } catch {
-      // ignore
+  const method = (init?.method || "GET").toUpperCase();
+  const isGet = method === "GET" && !init?.headers;
+
+  if (isGet) {
+    const cached = getResponseCache.get(path);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.data as T;
     }
-    throw new ApiClientError(message);
+    const existing = inflightGets.get(path);
+    if (existing) {
+      return existing as Promise<T>;
+    }
+  } else {
+    // Any mutation invalidates cached GET responses so UI stays completely fresh
+    getResponseCache.clear();
   }
-  return res.json() as Promise<T>;
+
+  const exec = (async () => {
+    const res = await fetch(path, {
+      ...init,
+      headers:
+        init?.body && !(init.body instanceof FormData)
+          ? { "Content-Type": "application/json", ...init?.headers }
+          : init?.headers,
+      cache: "no-store",
+    });
+    if (!res.ok) {
+      let message = `Request failed (${res.status})`;
+      try {
+        const data = await res.json();
+        if (data?.error) message = data.error;
+      } catch {
+        // ignore
+      }
+      throw new ApiClientError(message);
+    }
+    const parsed = (await res.json()) as T;
+    if (isGet && !path.startsWith("/api/auth/me")) {
+      getResponseCache.set(path, { data: parsed, expiresAt: Date.now() + CLIENT_GET_TTL_MS });
+    }
+    return parsed;
+  })();
+
+  if (isGet) {
+    inflightGets.set(path, exec);
+    exec.finally(() => inflightGets.delete(path)).catch(() => {});
+  }
+
+  return exec;
 }
 
 const qs = (params: Record<string, string | undefined>) => {

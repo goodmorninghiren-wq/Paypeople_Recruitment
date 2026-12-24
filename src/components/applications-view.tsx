@@ -9,6 +9,8 @@ import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { EmptyState, ErrorState, FilterBar, MotionPage, PageHeader } from "@/components/design/primitives";
+import { PipelineSkeleton, TableSkeleton } from "@/components/design/skeletons";
 import { apiClient, Application, Candidate, Job, PipelineStageConfig } from "@/lib/client";
 import { CANDIDATE_SOURCES, STAGE_STYLES, statusForStage } from "@/lib/constants";
 import type { NavState } from "@/components/app-shell";
@@ -26,6 +28,8 @@ export function ApplicationsView({
   const [stages, setStages] = useState<PipelineStageConfig[]>([]);
   const [candidates, setCandidates] = useState<Candidate[]>([]);
   const [jobs, setJobs] = useState<Job[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [jobFilter, setJobFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState("active_open");
   const [sourceFilter, setSourceFilter] = useState("all");
@@ -43,16 +47,24 @@ export function ApplicationsView({
   }, [defaultMode]);
 
   async function load() {
-    const [a, s, c, j] = await Promise.all([
-      apiClient.listApplications({ jobId: jobFilter === "all" ? undefined : jobFilter }),
-      apiClient.listPipelineStages(),
-      apiClient.listCandidates(),
-      apiClient.listJobs(),
-    ]);
-    setApps(a);
-    setStages(s);
-    setCandidates(c);
-    setJobs(j);
+    setLoading(true);
+    setLoadError(null);
+    try {
+      const [a, s, c, j] = await Promise.all([
+        apiClient.listApplications({ jobId: jobFilter === "all" ? undefined : jobFilter }),
+        apiClient.listPipelineStages(),
+        apiClient.listCandidates(),
+        apiClient.listJobs(),
+      ]);
+      setApps(a);
+      setStages(s);
+      setCandidates(c);
+      setJobs(j);
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : "Failed to load pipeline");
+    } finally {
+      setLoading(false);
+    }
   }
 
   useEffect(() => { load(); }, [jobFilter]);
@@ -97,32 +109,28 @@ export function ApplicationsView({
   };
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight">
-            {mode === "kanban" ? "Recruitment Pipeline" : "Applications"}
-          </h1>
-          <p className="text-sm text-muted-foreground">
-            Showing <span className="font-semibold text-foreground">{filtered.length}</span> of {apps.length} applications
-            {statusFilter === "active_open" ? " (default: Active in-progress)" : ""}.
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
-          <div className="flex rounded-lg border bg-muted/40 p-0.5">
-            <Button size="sm" variant={mode === "kanban" ? "default" : "ghost"} className="h-7 px-2.5 text-xs" onClick={() => setMode("kanban")}>
-              <Kanban className="mr-1 h-3.5 w-3.5" /> Kanban
+    <MotionPage className="space-y-4">
+      <PageHeader
+        title={mode === "kanban" ? "Recruitment Pipeline" : "Applications"}
+        description={`Showing ${filtered.length} of ${apps.length} applications${statusFilter === "active_open" ? " (default: Active in-progress)" : ""}.`}
+        actions={
+          <>
+            <div className="flex rounded-lg border bg-muted/40 p-0.5">
+              <Button size="sm" variant={mode === "kanban" ? "default" : "ghost"} className="h-7 px-2.5 text-xs" onClick={() => setMode("kanban")}>
+                <Kanban className="mr-1 h-3.5 w-3.5" /> Kanban
+              </Button>
+              <Button size="sm" variant={mode === "table" ? "default" : "ghost"} className="h-7 px-2.5 text-xs" onClick={() => setMode("table")}>
+                <List className="mr-1 h-3.5 w-3.5" /> Table
+              </Button>
+            </div>
+            <Button size="sm" className="bg-[#2563EB] hover:bg-[#1E3A8A]" onClick={() => setAddOpen(true)}>
+              <Plus className="mr-1.5 h-3.5 w-3.5" /> Add Application
             </Button>
-            <Button size="sm" variant={mode === "table" ? "default" : "ghost"} className="h-7 px-2.5 text-xs" onClick={() => setMode("table")}>
-              <List className="mr-1 h-3.5 w-3.5" /> Table
-            </Button>
-          </div>
-          <Button size="sm" onClick={() => setAddOpen(true)}><Plus className="mr-1.5 h-3.5 w-3.5" /> Add Application</Button>
-        </div>
-      </div>
+          </>
+        }
+      />
 
-      <Card>
-        <CardContent className="flex flex-wrap items-center gap-2 p-3">
+      <FilterBar className="flex flex-wrap items-center gap-2">
           <div className="relative flex-1 min-w-[200px]">
             <Search className="absolute left-3 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
             <Input data-search="true" placeholder="Search candidate, job, or stage… (/)" value={q} onChange={(e) => setQ(e.target.value)} className="h-8 pl-8 text-xs" />
@@ -165,10 +173,13 @@ export function ApplicationsView({
             </Select>
           )}
           <Button variant="ghost" size="sm" className="h-8 text-xs" onClick={resetPipeFilters}>Reset</Button>
-        </CardContent>
-      </Card>
+      </FilterBar>
 
-      {mode === "kanban" ? (
+      {loading && apps.length === 0 ? (
+        mode === "kanban" ? <PipelineSkeleton /> : <TableSkeleton rows={7} cols={5} />
+      ) : loadError && apps.length === 0 ? (
+        <ErrorState title="Could not load pipeline applications" message={loadError} onRetry={load} />
+      ) : mode === "kanban" ? (
         <div className="thin-scrollbar flex gap-3 overflow-x-auto pb-4">
           {stages.map((st) => {
             const colApps = filtered.filter((a) => a.stage === st.name);
@@ -322,6 +333,6 @@ export function ApplicationsView({
           </div>
         </DialogContent>
       </Dialog>
-    </div>
+    </MotionPage>
   );
 }

@@ -31,7 +31,8 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Skeleton } from "@/components/ui/skeleton";
+import { EmptyState, ErrorState, FilterBar, MotionPage, PageHeader } from "@/components/design/primitives";
+import { ProfileSkeleton, TableSkeleton } from "@/components/design/skeletons";
 import { ConfirmDialog } from "@/components/shared";
 import { PaginationBar } from "@/components/pagination-bar";
 import {
@@ -63,6 +64,7 @@ const EMPTY_CAND = {
 export function CandidatesView({ onNavigate, quickCreate }: { onNavigate: (nav: NavState) => void; quickCreate?: boolean }) {
   const [candidates, setCandidates] = useState<Candidate[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [q, setQ] = useState("");
   const [source, setSource] = useState("all");
   const [locationFilter, setLocationFilter] = useState("all");
@@ -85,6 +87,7 @@ export function CandidatesView({ onNavigate, quickCreate }: { onNavigate: (nav: 
 
   async function load(targetPage = page, targetSize = pageSize) {
     setLoading(true);
+    setLoadError(null);
     try {
       const res = await apiClient.listCandidatesPage({
         q: q.trim() || undefined,
@@ -98,6 +101,8 @@ export function CandidatesView({ onNavigate, quickCreate }: { onNavigate: (nav: 
       setTotal(res.total);
       setTotalPages(res.totalPages);
       setServerLocations(res.locations);
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : "Failed to load candidates");
     } finally {
       setLoading(false);
     }
@@ -191,24 +196,21 @@ export function CandidatesView({ onNavigate, quickCreate }: { onNavigate: (nav: 
   };
 
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight">Candidates</h1>
-          <p className="text-sm text-muted-foreground">
-            <span className="font-semibold text-foreground">{total.toLocaleString()}</span> total candidates · Server-paginated for 1,000+ scale · Resume parsing, bulk import &amp; merge.
-          </p>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <Button variant="outline" size="sm" onClick={openDuplicates}><GitMerge className="mr-1.5 h-3.5 w-3.5" /> Duplicates</Button>
-          <Button variant="outline" size="sm" onClick={() => setImportOpen(true)}><FileSpreadsheet className="mr-1.5 h-3.5 w-3.5" /> CSV Import</Button>
-          <Button variant="outline" size="sm" onClick={openBulk}><FileUp className="mr-1.5 h-3.5 w-3.5" /> Bulk Resumes</Button>
-          <Button size="sm" onClick={() => setAddOpen(true)}><Plus className="mr-1.5 h-3.5 w-3.5" /> Add Candidate</Button>
-        </div>
-      </div>
+    <MotionPage className="space-y-5">
+      <PageHeader
+        title="Candidates"
+        description={`${total.toLocaleString()} total candidates · Server-paginated · AI resume parsing, bulk import & merge.`}
+        actions={
+          <>
+            <Button variant="outline" size="sm" onClick={openDuplicates}><GitMerge className="mr-1.5 h-3.5 w-3.5" /> Duplicates</Button>
+            <Button variant="outline" size="sm" onClick={() => setImportOpen(true)}><FileSpreadsheet className="mr-1.5 h-3.5 w-3.5" /> CSV Import</Button>
+            <Button variant="outline" size="sm" onClick={openBulk}><FileUp className="mr-1.5 h-3.5 w-3.5" /> Bulk Resumes</Button>
+            <Button size="sm" className="bg-[#2563EB] hover:bg-[#1E3A8A]" onClick={() => setAddOpen(true)}><Plus className="mr-1.5 h-3.5 w-3.5" /> Add Candidate</Button>
+          </>
+        }
+      />
 
-      <Card>
-        <CardContent className="flex flex-wrap items-center gap-2 p-3">
+      <FilterBar className="flex flex-wrap items-center gap-2">
           <div className="relative flex-1 min-w-[200px]">
             <Search className="absolute left-3 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
             <Input data-search="true" placeholder="Search name, email, phone, skills… (/)" value={q} onChange={(e) => { setQ(e.target.value); setPage(1); }} className="h-8 pl-8 text-xs" />
@@ -245,10 +247,21 @@ export function CandidatesView({ onNavigate, quickCreate }: { onNavigate: (nav: 
             </SelectContent>
           </Select>
           <Button variant="ghost" size="sm" className="h-8 text-xs" onClick={resetCandFilters}>Reset</Button>
-        </CardContent>
-      </Card>
+      </FilterBar>
 
-      <Card>
+      {loading && candidates.length === 0 ? (
+        <TableSkeleton rows={8} cols={7} />
+      ) : loadError && candidates.length === 0 ? (
+        <ErrorState title="Could not load candidates" message={loadError} onRetry={() => load(page, pageSize)} />
+      ) : filtered.length === 0 ? (
+        <EmptyState
+          icon={Search}
+          title="No candidates match your filters"
+          description="Try clearing search keywords or add a new candidate profile."
+          action={<Button size="sm" variant="outline" onClick={resetCandFilters}>Reset Filters</Button>}
+        />
+      ) : (
+      <Card className="pp-card overflow-hidden">
         <CardContent className="overflow-x-auto p-0">
           <table className="w-full text-sm">
             <thead className="border-b bg-muted/40 text-left text-xs text-muted-foreground">
@@ -263,12 +276,7 @@ export function CandidatesView({ onNavigate, quickCreate }: { onNavigate: (nav: 
               </tr>
             </thead>
             <tbody className="divide-y">
-              {loading ? (
-                Array.from({ length: 5 }).map((_, i) => <tr key={i}><td colSpan={7} className="p-3"><Skeleton className="h-6 w-full" /></td></tr>)
-              ) : filtered.length === 0 ? (
-                <tr><td colSpan={7} className="p-8 text-center text-sm text-muted-foreground">No candidates found.</td></tr>
-              ) : (
-                filtered.map((c) => (
+              {filtered.map((c) => (
                   <tr
                     key={c.id}
                     tabIndex={0}
@@ -278,8 +286,15 @@ export function CandidatesView({ onNavigate, quickCreate }: { onNavigate: (nav: 
                   >
                     <td className="px-4 py-2.5 font-mono text-xs text-muted-foreground">{c.candidateCode || "—"}</td>
                     <td className="px-4 py-2.5">
-                      <div className="font-medium">{c.name}</div>
-                      <div className="text-[11px] text-muted-foreground">{c.email} · {c.location || "—"}</div>
+                      <div className="flex items-center gap-2.5">
+                        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-blue-50 text-[11px] font-bold text-[#1E3A8A] dark:bg-blue-950/60 dark:text-blue-300">
+                          {c.name.slice(0, 2).toUpperCase()}
+                        </span>
+                        <div>
+                          <div className="font-medium">{c.name}</div>
+                          <div className="text-[11px] text-muted-foreground">{c.email} · {c.location || "—"}</div>
+                        </div>
+                      </div>
                     </td>
                     <td className="px-3 py-2.5 text-xs">{c.currentDesignation || "—"}{c.currentOrg ? ` @ ${c.currentOrg}` : ""}</td>
                     <td className="px-3 py-2.5 text-xs">{c.totalExperience || c.experience || "—"}</td>
@@ -293,8 +308,7 @@ export function CandidatesView({ onNavigate, quickCreate }: { onNavigate: (nav: 
                     <td className="px-3 py-2.5"><Badge variant="outline" className="text-[10px]">{c.source}</Badge></td>
                     <td className="px-4 py-2.5 text-center font-semibold tabular-nums text-xs">{c._count?.applications ?? 0}</td>
                   </tr>
-                ))
-              )}
+                ))}
             </tbody>
           </table>
           <PaginationBar
@@ -308,6 +322,7 @@ export function CandidatesView({ onNavigate, quickCreate }: { onNavigate: (nav: 
           />
         </CardContent>
       </Card>
+      )}
 
       {/* Add Candidate + Resume Parser Verification */}
       <Dialog open={addOpen} onOpenChange={setAddOpen}>
@@ -511,7 +526,7 @@ export function CandidatesView({ onNavigate, quickCreate }: { onNavigate: (nav: 
           )}
         </DialogContent>
       </Dialog>
-    </div>
+    </MotionPage>
   );
 }
 
@@ -553,7 +568,7 @@ export function CandidateDetailView({
   }
   useEffect(() => { load(); }, [candidateId]);
 
-  if (!cand) return <Skeleton className="h-72 w-full" />;
+  if (!cand) return <ProfileSkeleton />;
 
   const eligibleApp = cand.applications.find(
     (a) => a.joiningRecord || ["Offer Accepted", "Joining Formalities", "Joined"].includes(a.stage)

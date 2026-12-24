@@ -11,7 +11,8 @@ import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Skeleton } from "@/components/ui/skeleton";
+import { EmptyState, ErrorState, FilterBar, MotionPage, PageHeader } from "@/components/design/primitives";
+import { ProfileSkeleton, TableSkeleton } from "@/components/design/skeletons";
 import { apiClient, Job, JobDetail, OrgUser } from "@/lib/client";
 import {
   APPROVAL_STATUSES,
@@ -37,6 +38,7 @@ export function JobsView({ onNavigate, quickCreate }: { onNavigate: (nav: NavSta
   const [jobs, setJobs] = useState<Job[]>([]);
   const [users, setUsers] = useState<OrgUser[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [q, setQ] = useState("");
   const [statusFilter, setStatusFilter] = useState("Open");
   const [deptFilter, setDeptFilter] = useState("all");
@@ -49,10 +51,13 @@ export function JobsView({ onNavigate, quickCreate }: { onNavigate: (nav: NavSta
 
   async function load() {
     setLoading(true);
+    setLoadError(null);
     try {
       const [j, u] = await Promise.all([apiClient.listJobs(), apiClient.listUsers()]);
       setJobs(j);
       setUsers(u);
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : "Failed to load job openings");
     } finally {
       setLoading(false);
     }
@@ -107,22 +112,18 @@ export function JobsView({ onNavigate, quickCreate }: { onNavigate: (nav: NavSta
   };
 
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight">Job Openings</h1>
-          <p className="text-sm text-muted-foreground">
-            Showing <span className="font-semibold text-foreground">{filtered.length}</span> of {jobs.length} requisitions
-            {statusFilter === "Open" ? " (default: Open)" : ""}.
-          </p>
-        </div>
-        <Button onClick={() => setOpen(true)}>
-          <Plus className="mr-1.5 h-4 w-4" /> New Job Opening
-        </Button>
-      </div>
+    <MotionPage className="space-y-5">
+      <PageHeader
+        title="Job Openings"
+        description={`Showing ${filtered.length} of ${jobs.length} requisitions${statusFilter === "Open" ? " (default: Open)" : ""}.`}
+        actions={
+          <Button className="bg-[#2563EB] hover:bg-[#1E3A8A]" onClick={() => setOpen(true)}>
+            <Plus className="mr-1.5 h-4 w-4" /> New Job Opening
+          </Button>
+        }
+      />
 
-      <Card>
-        <CardContent className="flex flex-wrap items-center gap-2 p-3">
+      <FilterBar className="flex flex-wrap items-center gap-2">
           <div className="relative flex-1 min-w-[200px]">
             <Search className="absolute left-3 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
             <Input data-search="true" placeholder="Search title, code, location… (/)" value={q} onChange={(e) => setQ(e.target.value)} className="h-8 pl-8 text-xs" />
@@ -163,10 +164,23 @@ export function JobsView({ onNavigate, quickCreate }: { onNavigate: (nav: NavSta
             </SelectContent>
           </Select>
           <Button variant="ghost" size="sm" className="h-8 text-xs" onClick={resetJobFilters}>Reset</Button>
-        </CardContent>
-      </Card>
+      </FilterBar>
 
-      <Card>
+      {loading && jobs.length === 0 ? (
+        <TableSkeleton rows={6} cols={9} />
+      ) : loadError && jobs.length === 0 ? (
+        <ErrorState title="Could not load job openings" message={loadError} onRetry={load} />
+      ) : filtered.length === 0 ? (
+        <EmptyState
+          icon={Briefcase}
+          title="No job openings match your filters"
+          description="Create a new job requisition or reset filters to view closed/draft openings."
+          action={
+            <Button size="sm" variant="outline" onClick={resetJobFilters}>Reset Filters</Button>
+          }
+        />
+      ) : (
+      <Card className="pp-card overflow-hidden">
         <CardContent className="overflow-x-auto p-0">
           <table className="w-full text-sm">
             <thead className="border-b bg-muted/40 text-left text-xs text-muted-foreground">
@@ -183,14 +197,7 @@ export function JobsView({ onNavigate, quickCreate }: { onNavigate: (nav: NavSta
               </tr>
             </thead>
             <tbody className="divide-y">
-              {loading ? (
-                Array.from({ length: 4 }).map((_, i) => (
-                  <tr key={i}><td colSpan={9} className="p-3"><Skeleton className="h-6 w-full" /></td></tr>
-                ))
-              ) : filtered.length === 0 ? (
-                <tr><td colSpan={9} className="p-8 text-center text-sm text-muted-foreground">No job openings found.</td></tr>
-              ) : (
-                filtered.map((j) => (
+              {filtered.map((j) => (
                   <tr
                     key={j.id}
                     tabIndex={0}
@@ -218,12 +225,12 @@ export function JobsView({ onNavigate, quickCreate }: { onNavigate: (nav: NavSta
                       <Badge variant="outline" className={`text-[10px] ${JOB_STATUS_STYLES[j.status] || ""}`}>{j.status}</Badge>
                     </td>
                   </tr>
-                ))
-              )}
+                ))}
             </tbody>
           </table>
         </CardContent>
       </Card>
+      )}
 
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent className="max-h-[90vh] max-w-2xl overflow-y-auto">
@@ -301,7 +308,7 @@ export function JobsView({ onNavigate, quickCreate }: { onNavigate: (nav: NavSta
           </form>
         </DialogContent>
       </Dialog>
-    </div>
+    </MotionPage>
   );
 }
 
@@ -313,16 +320,16 @@ export function JobDetailView({ jobId, onNavigate }: { jobId: string; onNavigate
   }
   useEffect(() => { load(); }, [jobId]);
 
-  if (!job) return <Skeleton className="h-64 w-full" />;
+  if (!job) return <ProfileSkeleton />;
 
   return (
-    <div className="space-y-5">
+    <MotionPage className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
           <Button variant="ghost" size="icon" onClick={() => onNavigate({ view: "jobs" })}><ArrowLeft className="h-4 w-4" /></Button>
           <div>
             <div className="flex items-center gap-2">
-              <h1 className="text-xl font-bold">{job.title}</h1>
+              <h1 className="font-display text-xl font-bold">{job.title}</h1>
               <Badge variant="outline" className={JOB_STATUS_STYLES[job.status] || ""}>{job.status}</Badge>
             </div>
             <p className="flex items-center gap-2 text-xs text-muted-foreground">
@@ -334,9 +341,16 @@ export function JobDetailView({ jobId, onNavigate }: { jobId: string; onNavigate
           <Select
             value={job.status}
             onValueChange={async (status) => {
-              await apiClient.updateJob(job.id, { status });
+              const prev = job;
+              setJob({ ...job, status });
               toast.success(`Status updated to ${status}`);
-              load();
+              try {
+                await apiClient.updateJob(job.id, { status });
+                void load();
+              } catch (err) {
+                setJob(prev);
+                toast.error(err instanceof Error ? err.message : "Could not update status");
+              }
             }}
           >
             <SelectTrigger className="h-8 w-40 text-xs"><SelectValue /></SelectTrigger>
@@ -401,6 +415,6 @@ export function JobDetailView({ jobId, onNavigate }: { jobId: string; onNavigate
           </CardContent>
         </Card>
       </div>
-    </div>
+    </MotionPage>
   );
 }

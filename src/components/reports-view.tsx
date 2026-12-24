@@ -1,11 +1,13 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Download, Printer } from "lucide-react";
+import { BarChart3, Download, Printer } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Input } from "@/components/ui/input";
+import { EmptyState, ErrorState, FilterBar, MotionPage, PageHeader } from "@/components/design/primitives";
+import { TableSkeleton } from "@/components/design/skeletons";
 import { apiClient, ReportData, SessionUser } from "@/lib/client";
 
 const REPORT_TYPES = [
@@ -33,13 +35,27 @@ export function ReportsView({ initialTab = "position_wise" }: { user: SessionUse
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const [report, setReport] = useState<ReportData | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     if (REPORT_TYPES.some((r) => r.key === initialTab)) setType(initialTab);
   }, [initialTab]);
 
+  async function loadReport() {
+    setLoading(true);
+    setError(null);
+    try {
+      setReport(await apiClient.getReport(type, { from: from || undefined, to: to || undefined }));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to generate report");
+    } finally {
+      setLoading(false);
+    }
+  }
+
   useEffect(() => {
-    apiClient.getReport(type, { from: from || undefined, to: to || undefined }).then(setReport).catch(() => {});
+    loadReport();
   }, [type, from, to]);
 
   const dl = (format: "csv" | "xls") => {
@@ -50,58 +66,66 @@ export function ReportsView({ initialTab = "position_wise" }: { user: SessionUse
   };
 
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight">Recruitment Reports</h1>
-          <p className="text-sm text-muted-foreground">16 hiring & analytics reports with Excel, CSV, and print-to-PDF exports.</p>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <Button variant="outline" size="sm" onClick={() => dl("csv")}><Download className="mr-1.5 h-3.5 w-3.5" /> CSV</Button>
-          <Button variant="outline" size="sm" onClick={() => dl("xls")}><Download className="mr-1.5 h-3.5 w-3.5" /> Excel (.xls)</Button>
-          <Button variant="outline" size="sm" onClick={() => window.print()}><Printer className="mr-1.5 h-3.5 w-3.5" /> PDF / Print</Button>
-        </div>
-      </div>
+    <MotionPage className="space-y-5">
+      <PageHeader
+        title="Recruitment Reports"
+        description="16 hiring & analytics reports with Excel, CSV, and print-to-PDF exports."
+        actions={
+          <>
+            <Button variant="outline" size="sm" onClick={() => dl("csv")}><Download className="mr-1.5 h-3.5 w-3.5" /> CSV</Button>
+            <Button variant="outline" size="sm" onClick={() => dl("xls")}><Download className="mr-1.5 h-3.5 w-3.5" /> Excel (.xls)</Button>
+            <Button variant="outline" size="sm" onClick={() => window.print()}><Printer className="mr-1.5 h-3.5 w-3.5" /> PDF / Print</Button>
+          </>
+        }
+      />
 
-      <Card>
-        <CardContent className="flex flex-wrap gap-2 p-3">
-          <Select value={type} onValueChange={setType}>
-            <SelectTrigger className="w-72"><SelectValue /></SelectTrigger>
-            <SelectContent>
-              {REPORT_TYPES.map((r) => <SelectItem key={r.key} value={r.key}>{r.label}</SelectItem>)}
-            </SelectContent>
-          </Select>
-          <Input type="date" value={from} onChange={(e) => setFrom(e.target.value)} className="w-40" />
-          <Input type="date" value={to} onChange={(e) => setTo(e.target.value)} className="w-40" />
-        </CardContent>
-      </Card>
+      <FilterBar className="flex flex-wrap gap-2">
+        <Select value={type} onValueChange={setType}>
+          <SelectTrigger className="w-72 h-8 text-xs"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            {REPORT_TYPES.map((r) => <SelectItem key={r.key} value={r.key}>{r.label}</SelectItem>)}
+          </SelectContent>
+        </Select>
+        <Input type="date" value={from} onChange={(e) => setFrom(e.target.value)} className="w-40 h-8 text-xs" />
+        <Input type="date" value={to} onChange={(e) => setTo(e.target.value)} className="w-40 h-8 text-xs" />
+      </FilterBar>
 
-      <Card>
-        <CardHeader className="pb-2">
-          <CardTitle className="text-sm">{report?.title || "Report"}</CardTitle>
-          <CardDescription className="text-xs">{report?.totalRows ?? 0} row(s)</CardDescription>
-        </CardHeader>
-        <CardContent className="overflow-x-auto p-0">
-          <table className="w-full text-xs">
-            <thead className="border-y bg-muted/40 text-left text-muted-foreground">
-              <tr>
-                {report?.headers.map((h) => <th key={h} className="px-4 py-2 font-medium">{h}</th>)}
-              </tr>
-            </thead>
-            <tbody className="divide-y">
-              {!report || report.rows.length === 0 ? (
-                <tr><td colSpan={report?.headers.length || 4} className="p-8 text-center text-muted-foreground">No records for selected filters.</td></tr>
-              ) : (
-                report.rows.map((row, i) => (
-                  <tr key={i} className="hover:bg-muted/30">
-                    {row.map((cell, ci) => <td key={ci} className="px-4 py-2">{String(cell ?? "")}</td>)}
+      {loading && !report ? (
+        <TableSkeleton rows={7} cols={5} />
+      ) : error && !report ? (
+        <ErrorState title="Could not load report" message={error} onRetry={loadReport} />
+      ) : report && report.rows.length === 0 ? (
+        <EmptyState
+          icon={BarChart3}
+          title="No records for selected filters"
+          description="Adjust the date range or switch report category above."
+        />
+      ) : (
+        <Card className="pp-card overflow-hidden">
+          <CardHeader className="pb-2">
+            <CardTitle className="text-sm">{report?.title || "Report"}</CardTitle>
+            <CardDescription className="text-xs">
+              {report?.totalRows ?? 0} row(s){loading ? " · Updating…" : ""}
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="overflow-x-auto p-0">
+            <table className="w-full text-xs">
+              <thead className="border-y bg-muted/40 text-left text-muted-foreground">
+                <tr>
+                  {report?.headers.map((h) => <th key={h} className="px-4 py-2.5 font-medium">{h}</th>)}
+                </tr>
+              </thead>
+              <tbody className="divide-y">
+                {report?.rows.map((row, i) => (
+                  <tr key={i} className="hover:bg-muted/30 transition-colors">
+                    {row.map((cell, ci) => <td key={ci} className="px-4 py-2.5">{String(cell ?? "")}</td>)}
                   </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </CardContent>
-      </Card>
-    </div>
+                ))}
+              </tbody>
+            </table>
+          </CardContent>
+        </Card>
+      )}
+    </MotionPage>
   );
 }

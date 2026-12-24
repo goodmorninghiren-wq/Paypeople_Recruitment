@@ -6,6 +6,27 @@ import { db } from "@/lib/db";
 
 const COOKIE_NAME = "oroos_session";
 const SESSION_DAYS = 7;
+const SESSION_CACHE_TTL_MS = 20_000;
+
+type AuthCacheEntry = { user: SessionUser | null; expiresAt: number };
+const globalForAuth = globalThis as unknown as { __ppAuthCache?: Map<string, AuthCacheEntry> };
+if (!globalForAuth.__ppAuthCache) {
+  globalForAuth.__ppAuthCache = new Map<string, AuthCacheEntry>();
+}
+const authCache = globalForAuth.__ppAuthCache;
+
+export function invalidateAuthCache(userId?: string, organizationId?: string) {
+  if (!userId && !organizationId) {
+    authCache.clear();
+    return;
+  }
+  if (userId) authCache.delete(userId);
+  if (organizationId) {
+    for (const [k, v] of authCache.entries()) {
+      if (v.user?.organizationId === organizationId) authCache.delete(k);
+    }
+  }
+}
 
 function secretKey(): Uint8Array {
   const secret =
@@ -47,6 +68,12 @@ export async function getSessionUserFromToken(token: string | undefined): Promis
   try {
     const { payload } = await jwtVerify(token, secretKey());
     if (!payload.sub) return null;
+
+    const cached = authCache.get(payload.sub);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.user;
+    }
+
     const user = await db.user.findUnique({
       where: { id: payload.sub },
       select: {
@@ -62,18 +89,22 @@ export async function getSessionUserFromToken(token: string | undefined): Promis
         },
       },
     });
-    if (!user || !user.isActive) return null;
-    return {
-      id: user.id,
-      name: user.name,
-      email: user.email,
-      role: user.role,
-      department: user.department,
-      organizationId: user.organizationId,
-      organizationName: user.organization.name,
-      organizationSlug: user.organization.slug,
-      primaryColor: user.organization.primaryColor,
-    };
+    const sessionUser: SessionUser | null =
+      !user || !user.isActive
+        ? null
+        : {
+            id: user.id,
+            name: user.name,
+            email: user.email,
+            role: user.role,
+            department: user.department,
+            organizationId: user.organizationId,
+            organizationName: user.organization.name,
+            organizationSlug: user.organization.slug,
+            primaryColor: user.organization.primaryColor,
+          };
+    authCache.set(payload.sub, { user: sessionUser, expiresAt: Date.now() + SESSION_CACHE_TTL_MS });
+    return sessionUser;
   } catch {
     return null;
   }

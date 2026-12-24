@@ -27,6 +27,8 @@ import { Switch } from "@/components/ui/switch";
 import { Card, CardContent } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { EmptyState, ErrorState, FilterBar, MotionPage, PageHeader } from "@/components/design/primitives";
+import { TableSkeleton } from "@/components/design/skeletons";
 import { PaginationBar } from "@/components/pagination-bar";
 import { apiClient, Application, Interview, OrgUser, SessionUser } from "@/lib/client";
 import { FEEDBACK_RECOMMENDATIONS, INTERVIEW_STATUS_STYLES, INTERVIEW_TYPES } from "@/lib/constants";
@@ -88,10 +90,12 @@ export function InterviewsView({
   const [total, setTotal] = useState(0);
   const [totalPages, setTotalPages] = useState(1);
   const [serverInterviewers, setServerInterviewers] = useState<string[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   async function load(targetPage = page, targetSize = pageSize) {
     setLoading(true);
+    setLoadError(null);
     try {
       const res = await apiClient.listInterviewsPage({
         q: q.trim() || undefined,
@@ -107,6 +111,8 @@ export function InterviewsView({
       setTotal(res.total);
       setTotalPages(res.totalPages);
       setServerInterviewers(res.interviewers);
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : "Failed to load interviews");
     } finally {
       setLoading(false);
     }
@@ -222,29 +228,25 @@ export function InterviewsView({
   };
 
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight">Interview Calendar</h1>
-          <p className="text-sm text-muted-foreground">
-            <span className="font-semibold text-foreground">{total.toLocaleString()}</span> matching interviews
-            {statusFilter === "upcoming" ? " (default: Upcoming)" : ""} · Google Meet sync &amp; instant scheduling.
-          </p>
-        </div>
-        <div className="flex gap-2">
-          <Button variant="outline" size="sm" onClick={() => load(page, pageSize)}>
-            <RefreshCw className={`mr-1.5 h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} /> Refresh
-          </Button>
-          {user.role !== "INTERVIEWER" && (
-            <Button onClick={() => setOpen(true)}>
-              <Plus className="mr-1.5 h-4 w-4" /> Schedule Interview
+    <MotionPage className="space-y-5">
+      <PageHeader
+        title="Interview Calendar"
+        description={`${total.toLocaleString()} matching interviews${statusFilter === "upcoming" ? " (default: Upcoming)" : ""} · Google Meet sync & instant scheduling.`}
+        actions={
+          <>
+            <Button variant="outline" size="sm" onClick={() => load(page, pageSize)}>
+              <RefreshCw className={`mr-1.5 h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} /> Refresh
             </Button>
-          )}
-        </div>
-      </div>
+            {user.role !== "INTERVIEWER" && (
+              <Button className="bg-[#2563EB] hover:bg-[#1E3A8A]" onClick={() => setOpen(true)}>
+                <Plus className="mr-1.5 h-4 w-4" /> Schedule Interview
+              </Button>
+            )}
+          </>
+        }
+      />
 
-      <Card>
-        <CardContent className="flex flex-wrap items-center gap-2 p-3">
+      <FilterBar className="flex flex-wrap items-center gap-2">
           <div className="relative flex-1 min-w-[180px]">
             <Search className="absolute left-3 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
             <Input data-search="true" placeholder="Search candidate, job, round… (/)" value={q} onChange={(e) => { setQ(e.target.value); setPage(1); }} className="h-8 pl-8 text-xs" />
@@ -280,10 +282,23 @@ export function InterviewsView({
           <Button variant="ghost" size="sm" className="h-8 text-xs" onClick={resetInterviewFilters}>
             <RotateCcw className="mr-1 h-3 w-3" /> Reset
           </Button>
-        </CardContent>
-      </Card>
+      </FilterBar>
 
-      <Card>
+      {loading && items.length === 0 ? (
+        <TableSkeleton rows={6} cols={7} />
+      ) : loadError && items.length === 0 ? (
+        <ErrorState title="Could not load interview calendar" message={loadError} onRetry={() => load(page, pageSize)} />
+      ) : filteredItems.length === 0 ? (
+        <EmptyState
+          icon={CalendarDays}
+          title="No interviews match the selected filters"
+          description="Schedule a new panel interview or switch the status filter above."
+          action={
+            <Button size="sm" variant="outline" onClick={resetInterviewFilters}>Reset Filters</Button>
+          }
+        />
+      ) : (
+      <Card className="pp-card overflow-hidden">
         <CardContent className="overflow-x-auto p-0">
           <table className="w-full text-sm">
             <thead className="border-b bg-muted/40 text-left text-xs text-muted-foreground">
@@ -298,10 +313,7 @@ export function InterviewsView({
               </tr>
             </thead>
             <tbody className="divide-y">
-              {filteredItems.length === 0 ? (
-                <tr><td colSpan={7} className="p-8 text-center text-sm text-muted-foreground">No interviews match the selected filters.</td></tr>
-              ) : (
-                filteredItems.map((i) => (
+              {filteredItems.map((i) => (
                   <tr key={i.id} className="hover:bg-muted/30">
                     <td className="px-4 py-2.5 text-xs">
                       <div className="font-semibold">{i.date}</div>
@@ -372,8 +384,7 @@ export function InterviewsView({
                       </div>
                     </td>
                   </tr>
-                ))
-              )}
+                ))}
             </tbody>
           </table>
           <PaginationBar
@@ -387,6 +398,7 @@ export function InterviewsView({
           />
         </CardContent>
       </Card>
+      )}
 
       {/* IMPROVED SEARCHABLE SCHEDULE INTERVIEW DIALOG */}
       <Dialog open={open} onOpenChange={setOpen}>
@@ -664,6 +676,6 @@ export function InterviewsView({
           </div>
         </DialogContent>
       </Dialog>
-    </div>
+    </MotionPage>
   );
 }

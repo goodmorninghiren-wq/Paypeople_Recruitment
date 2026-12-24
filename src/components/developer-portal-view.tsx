@@ -27,6 +27,8 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { MotionPage, PageHeader } from "@/components/design/primitives";
+import { DashboardSkeleton } from "@/components/design/skeletons";
 import { API_SCOPES, CLAUDE_MODELS, CLAUDE_TASKS, CONNECTED_APP_TYPES, WEBHOOK_EVENTS } from "@/lib/developer-constants";
 import { ApiDocsPanel } from "@/components/api-docs-panel";
 import { CacheStatusCard } from "@/components/cache-status-card";
@@ -106,9 +108,11 @@ export function DeveloperPortalView({
   const [claudePrompt, setClaudePrompt] = useState("");
   const [claudeResult, setClaudeResult] = useState("");
   const [claudeBusy, setClaudeBusy] = useState(false);
+  const [loading, setLoading] = useState(true);
 
   async function loadAll() {
     if (!isAdmin) return;
+    setLoading(true);
     try {
       const [ov, ks, whs, dels, tpls, lgs, cl] = await Promise.all([
         devFetch<typeof overview>("/api/developer/overview"),
@@ -137,6 +141,8 @@ export function DeveloperPortalView({
       setClaudeLogs(cl.logs);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Failed to load developer portal");
+    } finally {
+      setLoading(false);
     }
   }
 
@@ -154,25 +160,29 @@ export function DeveloperPortalView({
     );
   }
 
+  if (loading && !overview) {
+    return <DashboardSkeleton />;
+  }
+
   const origin = typeof window !== "undefined" ? window.location.origin : "http://localhost:3000";
   const st = overview?.stats;
 
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight">Developer &amp; API Portal</h1>
-          <p className="text-sm text-muted-foreground">
-            Versioned <code className="font-mono text-xs">/api/v1</code> architecture, hashed API keys, HMAC webhooks, n8n workflows &amp; Anthropic Claude AI.
-          </p>
-        </div>
-        <div className="flex gap-2">
-          <Button variant="outline" size="sm" onClick={loadAll}><RefreshCw className="mr-1.5 h-3.5 w-3.5" /> Refresh</Button>
-          <a href="/api/v1/openapi" target="_blank" rel="noreferrer">
-            <Button variant="outline" size="sm"><Download className="mr-1.5 h-3.5 w-3.5" /> OpenAPI JSON</Button>
-          </a>
-        </div>
-      </div>
+    <MotionPage className="space-y-5">
+      <PageHeader
+        title="Developer & API Portal"
+        description="Versioned /api/v1 architecture, hashed API keys, HMAC webhooks, n8n workflows & Anthropic Claude AI."
+        actions={
+          <>
+            <Button variant="outline" size="sm" onClick={loadAll}>
+              <RefreshCw className={`mr-1.5 h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} /> Refresh
+            </Button>
+            <a href="/api/v1/openapi" target="_blank" rel="noreferrer">
+              <Button variant="outline" size="sm"><Download className="mr-1.5 h-3.5 w-3.5" /> OpenAPI JSON</Button>
+            </a>
+          </>
+        }
+      />
 
       <Tabs value={tab} onValueChange={setTab}>
         <TabsList className="flex-wrap">
@@ -714,6 +724,6 @@ export function DeveloperPortalView({
           </div>
         </DialogContent>
       </Dialog>
-    </div>
+    </MotionPage>
   );
 }

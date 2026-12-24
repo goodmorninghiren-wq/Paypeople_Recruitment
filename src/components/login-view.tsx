@@ -23,10 +23,12 @@ export function LoginView({
   onLogin,
   firstRun,
   onSignUp,
+  onBackToLanding,
 }: {
   onLogin: (user: SessionUser) => void;
   firstRun?: boolean;
   onSignUp: () => void;
+  onBackToLanding?: () => void;
 }) {
   const [email, setEmail] = useState("admin@attitude360.com");
   const [password, setPassword] = useState("admin123");
@@ -62,14 +64,25 @@ export function LoginView({
   }
 
   return (
-    <div className="flex min-h-screen flex-col items-center justify-center bg-gradient-to-br from-slate-50 via-sky-50/40 to-emerald-50/30 p-4 dark:from-slate-950 dark:via-slate-900 dark:to-slate-950">
-      <Card className="w-full max-w-md shadow-xl">
+    <div className="flex min-h-screen flex-col items-center justify-center bg-gradient-to-br from-[#172554] via-[#1E3A8A] to-[#0f172a] p-4">
+      <Card className="w-full max-w-md border-white/15 bg-card shadow-2xl">
         <CardHeader className="space-y-2 text-center">
+          {onBackToLanding && (
+            <div className="flex justify-start">
+              <button
+                type="button"
+                onClick={onBackToLanding}
+                className="text-xs font-medium text-muted-foreground hover:text-primary transition-colors"
+              >
+                ← Back to Paypeople Home
+              </button>
+            </div>
+          )}
           <div className="mx-auto flex items-center justify-center gap-2.5">
             <img src="/paypeople-logo.png" alt="paypeople" className="h-12 w-12 rounded-xl bg-white object-contain p-0.5 shadow-sm border" />
             <div className="text-left">
-              <CardTitle className="text-xl font-bold tracking-tight lowercase">{APP_NAME} <span className="font-medium text-muted-foreground">recruitment</span></CardTitle>
-              <p className="text-[11px] font-medium text-muted-foreground">by hksworkspace</p>
+              <CardTitle className="font-display text-xl font-bold tracking-tight">Paypeople <span className="font-medium text-muted-foreground">Recruitment</span></CardTitle>
+              <p className="text-[11px] font-medium text-muted-foreground">by HKS Workspace</p>
             </div>
           </div>
           <CardDescription>

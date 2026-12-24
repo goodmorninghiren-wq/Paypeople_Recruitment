@@ -12,6 +12,8 @@ import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { MotionPage, PageHeader } from "@/components/design/primitives";
+import { FormSkeleton } from "@/components/design/skeletons";
 import {
   apiClient,
   AuditLogEntry,
@@ -46,6 +48,7 @@ export function SettingsView({
   const [docCats, setDocCats] = useState<DocCategory[]>([]);
   const [notifSettings, setNotifSettings] = useState<NotificationSetting[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
+  const [loading, setLoading] = useState(true);
 
   const [newUser, setNewUser] = useState({ name: "", email: "", role: "RECRUITER", department: "", password: "" });
   const [newStage, setNewStage] = useState("");
@@ -59,34 +62,43 @@ export function SettingsView({
   useEffect(() => { setTab(initialTab); }, [initialTab]);
 
   async function load() {
-    const [o, u, s, t, ft, c, dc, ns] = await Promise.all([
-      apiClient.getOrganization(),
-      apiClient.listUsers(),
-      apiClient.listPipelineStages(),
-      apiClient.listEmailTemplates(),
-      apiClient.listFeedbackTemplates(),
-      apiClient.listJoiningChecklist(),
-      apiClient.listDocumentCategories(),
-      apiClient.listNotificationSettings(),
-    ]);
-    setOrg(o);
-    setUsers(u);
-    setStages(s);
-    setTemplates(t);
-    setFbTemplates(ft);
-    setChecklist(c);
-    setDocCats(dc);
-    setNotifSettings(ns);
-    apiClient.listAuditLogs().then(setAuditLogs).catch(() => {});
+    setLoading(true);
+    try {
+      const [o, u, s, t, ft, c, dc, ns] = await Promise.all([
+        apiClient.getOrganization(),
+        apiClient.listUsers(),
+        apiClient.listPipelineStages(),
+        apiClient.listEmailTemplates(),
+        apiClient.listFeedbackTemplates(),
+        apiClient.listJoiningChecklist(),
+        apiClient.listDocumentCategories(),
+        apiClient.listNotificationSettings(),
+      ]);
+      setOrg(o);
+      setUsers(u);
+      setStages(s);
+      setTemplates(t);
+      setFbTemplates(ft);
+      setChecklist(c);
+      setDocCats(dc);
+      setNotifSettings(ns);
+      apiClient.listAuditLogs().then(setAuditLogs).catch(() => {});
+    } finally {
+      setLoading(false);
+    }
   }
   useEffect(() => { load(); }, []);
 
+  if (loading && !org) {
+    return <FormSkeleton />;
+  }
+
   return (
-    <div className="space-y-5">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight">Settings</h1>
-        <p className="text-sm text-muted-foreground">Configure organisation isolation, RBAC, pipeline stages, templates & compliance.</p>
-      </div>
+    <MotionPage className="space-y-5">
+      <PageHeader
+        title="Workspace Settings"
+        description="Configure organisation isolation, RBAC, pipeline stages, templates & compliance."
+      />
 
       <Tabs value={tab} onValueChange={setTab}>
         <TabsList className="flex-wrap">
@@ -537,6 +549,6 @@ export function SettingsView({
           </Card>
         </TabsContent>
       </Tabs>
-    </div>
+    </MotionPage>
   );
 }

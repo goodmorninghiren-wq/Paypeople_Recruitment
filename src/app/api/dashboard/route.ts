@@ -35,6 +35,7 @@ export const GET = async (req: Request) =>
         };
       }
 
+      const todayIso = new Date().toISOString().slice(0, 10);
       const [
         stages,
         allJobs,
@@ -45,6 +46,10 @@ export const GET = async (req: Request) =>
         joiningRecords,
         recruiters,
         recentHistory,
+        upcomingInterviewsList,
+        recentAppsList,
+        pendingAssessmentsCount,
+        upcomingAssessmentsList,
       ] = await Promise.all([
         db.pipelineStage.findMany({ where: { organizationId: orgId }, orderBy: { order: "asc" }, select: { name: true } }),
         // Single query for both filtered metrics AND filter dropdown options (fixes duplicate DB scan)
@@ -59,7 +64,7 @@ export const GET = async (req: Request) =>
             ...(source ? { source } : {}),
             ...(recruiterId ? { assignedRecruiterId: recruiterId } : {}),
           },
-          select: { id: true },
+          select: { id: true, name: true },
         }),
         db.application.findMany({
           where: appWhere,
@@ -113,9 +118,66 @@ export const GET = async (req: Request) =>
             },
           },
         }),
+        db.interview.findMany({
+          where: {
+            organizationId: orgId,
+            status: { in: ["Scheduled", "Rescheduled"] },
+            date: { gte: todayIso },
+          },
+          orderBy: [{ date: "asc" }, { time: "asc" }],
+          take: 5,
+          select: {
+            id: true,
+            roundName: true,
+            interviewType: true,
+            interviewer: true,
+            date: true,
+            time: true,
+            status: true,
+            meetingLink: true,
+            application: {
+              select: {
+                candidate: { select: { id: true, name: true } },
+                job: { select: { title: true } },
+              },
+            },
+          },
+        }),
+        db.application.findMany({
+          where: appWhere,
+          orderBy: { appliedAt: "desc" },
+          take: 5,
+          select: {
+            id: true,
+            stage: true,
+            source: true,
+            appliedAt: true,
+            candidate: { select: { id: true, name: true } },
+            job: { select: { title: true } },
+          },
+        }),
+        db.virtualInterviewAssignment.count({
+          where: { organizationId: orgId, revokedAt: null, status: { in: ["Upcoming", "Active"] } },
+        }),
+        db.virtualInterviewAssignment.findMany({
+          where: { organizationId: orgId, revokedAt: null, status: { in: ["Upcoming", "Active"] } },
+          orderBy: { availableFrom: "asc" },
+          take: 5,
+          select: {
+            id: true,
+            title: true,
+            candidateId: true,
+            jobId: true,
+            availableFrom: true,
+            durationMinutes: true,
+            status: true,
+            template: { select: { name: true } },
+          },
+        }),
       ]);
 
       const jobTitleMap = new Map(allJobs.map((j) => [j.id, j.title]));
+      const candNameMap = new Map(candidates.map((c) => [c.id, c.name]));
       const jobs = allJobs.filter((j) => {
         if (department && j.department !== department) return false;
         if (recruiterId && j.assignedRecruiterId !== recruiterId) return false;
@@ -259,6 +321,7 @@ export const GET = async (req: Request) =>
           selectionRatio,
           offerAcceptanceRatio,
           totalApplications: applications.length,
+          pendingAssessments: pendingAssessmentsCount,
         },
         pipelineStages: stages.map((s) => s.name),
         pipeline,
@@ -283,6 +346,38 @@ export const GET = async (req: Request) =>
           newStage: h.newStage,
           changedByName: h.changedByName,
           changedAt: h.changedAt,
+        })),
+        upcomingInterviews: upcomingInterviewsList.map((iv) => ({
+          id: iv.id,
+          candidateId: iv.application.candidate.id,
+          candidate: iv.application.candidate.name,
+          job: iv.application.job.title,
+          roundName: iv.roundName,
+          interviewType: iv.interviewType,
+          interviewer: iv.interviewer,
+          date: iv.date,
+          time: iv.time,
+          status: iv.status,
+          meetingLink: iv.meetingLink,
+        })),
+        recentApplications: recentAppsList.map((a) => ({
+          id: a.id,
+          candidateId: a.candidate.id,
+          candidate: a.candidate.name,
+          job: a.job.title,
+          stage: a.stage,
+          source: a.source,
+          appliedAt: a.appliedAt,
+        })),
+        upcomingAssessments: upcomingAssessmentsList.map((a) => ({
+          id: a.id,
+          title: a.title,
+          templateName: a.template.name,
+          candidate: candNameMap.get(a.candidateId) || "Candidate",
+          job: jobTitleMap.get(a.jobId) || "Position",
+          availableFrom: a.availableFrom,
+          durationMinutes: a.durationMinutes,
+          status: a.status,
         })),
       };
     });

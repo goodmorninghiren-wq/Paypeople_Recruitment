@@ -4,6 +4,8 @@
 // - Automatically supports TCP Redis (REDIS_URL) when `ioredis` is installed.
 // - Never throws or breaks an API request if Redis is temporarily unavailable.
 
+import { invalidateAuthCache } from "@/lib/auth";
+
 type CacheEntry = {
   value: string;
   expiresAt: number;
@@ -227,11 +229,19 @@ export async function cacheInvalidatePrefix(prefix: string): Promise<number> {
   return removed;
 }
 
+export type CacheDomain = "dashboard" | "reports" | "meta" | "jobs" | "candidates" | "applications" | "pipeline_stages";
+
 /** Convenient org-scoped invalidation called after mutations (candidates, jobs, applications, interviews, offers, joining). */
-export function invalidateOrgCache(organizationId: string, domains: ("dashboard" | "reports" | "meta")[] = ["dashboard", "reports", "meta"]): void {
+export function invalidateOrgCache(organizationId: string, domains?: CacheDomain[]): void {
+  if (!domains || domains.length === 0) {
+    void cacheInvalidatePrefix(`org:${organizationId}:`);
+    invalidateAuthCache(undefined, organizationId);
+    return;
+  }
   for (const d of domains) {
     void cacheInvalidatePrefix(`org:${organizationId}:${d}:`);
   }
+  invalidateAuthCache(undefined, organizationId);
 }
 
 /** Helper to read through cache and return a JSON Response with X-Cache / X-Cache-Backend / X-Response-Time headers. */

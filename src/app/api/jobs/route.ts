@@ -1,6 +1,6 @@
 import { db } from "@/lib/db";
 import { auditLog, handle, json, readJson, requireAuth, requirePermission, str, num, ApiError } from "@/lib/api";
-import { invalidateOrgCache } from "@/lib/cache";
+import { cachedJsonResponse, invalidateOrgCache } from "@/lib/cache";
 import { emitWebhookEvent } from "@/lib/webhooks";
 
 export const GET = async (req: Request) =>
@@ -10,21 +10,31 @@ export const GET = async (req: Request) =>
     const status = sp.get("status") || "";
     const department = sp.get("department") || "";
     const q = sp.get("q") || "";
+    const cacheKey = `org:${user.organizationId}:jobs:${status}|${department}|${q}`;
 
-    const jobs = await db.job.findMany({
-      where: {
-        organizationId: user.organizationId,
-        ...(status ? { status } : {}),
-        ...(department ? { department } : {}),
-        ...(q ? { OR: [{ title: { contains: q } }, { jobCode: { contains: q } }, { department: { contains: q } }] } : {}),
-      },
-      include: {
-        assignedRecruiter: { select: { id: true, name: true } },
-        _count: { select: { applications: true } },
-      },
-      orderBy: { createdAt: "desc" },
+    return cachedJsonResponse(cacheKey, 45, async () => {
+      return db.job.findMany({
+        where: {
+          organizationId: user.organizationId,
+          ...(status ? { status } : {}),
+          ...(department ? { department } : {}),
+          ...(q
+            ? {
+                OR: [
+                  { title: { contains: q, mode: "insensitive" } },
+                  { jobCode: { contains: q, mode: "insensitive" } },
+                  { department: { contains: q, mode: "insensitive" } },
+                ],
+              }
+            : {}),
+        },
+        include: {
+          assignedRecruiter: { select: { id: true, name: true } },
+          _count: { select: { applications: true } },
+        },
+        orderBy: { createdAt: "desc" },
+      });
     });
-    return json(jobs);
   });
 
 export const POST = async (req: Request) =>

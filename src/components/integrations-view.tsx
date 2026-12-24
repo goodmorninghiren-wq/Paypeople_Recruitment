@@ -21,6 +21,8 @@ import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { MotionPage, PageHeader } from "@/components/design/primitives";
+import { FormSkeleton } from "@/components/design/skeletons";
 import { apiClient, EmailLog, EmployeeTransfer, IntegrationConfig, SessionUser } from "@/lib/client";
 import { DEFAULT_EMS_FIELD_MAPPING, TRANSFER_STATUS_STYLES } from "@/lib/constants";
 import type { NavState } from "@/components/app-shell";
@@ -88,6 +90,7 @@ export function IntegrationsView({
   const [gLastError, setGLastError] = useState("");
   const [gTesting, setGTesting] = useState(false);
   const [gTestMeetUrl, setGTestMeetUrl] = useState("");
+  const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     const next = initialTab === "gmail" ? "email" : initialTab === "google_meet" ? "google_calendar" : initialTab;
@@ -95,63 +98,68 @@ export function IntegrationsView({
   }, [initialTab]);
 
   async function load() {
-    const [cfgs, trs, logs] = await Promise.all([
-      apiClient.listIntegrations(),
-      apiClient.listEmsTransfers(),
-      apiClient.listEmailLogs(),
-    ]);
-    setConfigs(cfgs);
-    setTransfers(trs);
-    setEmailLogs(logs);
-
+    setLoading(true);
     try {
-      const ec = await apiClient.getEmailConfig();
-      setSmtpEnabled(ec.enabled);
-      setSmtpEmail(ec.email);
-      setSmtpFromName(ec.fromName);
-      setImapHost(ec.imapHost);
-      setImapPort(ec.imapPort);
-      setSmtpHost(ec.smtpHost);
-      setSmtpPort(ec.smtpPort);
-      setSmtpSecure(ec.secure);
-      setSmtpStatus(ec.connectionStatus);
-      setSmtpLastSync(ec.lastSyncAt || null);
-      setSmtpLastError(ec.lastError);
-      setSmtpHasSecret(ec.hasSecret);
-      setSmtpMasked(ec.maskedSecret);
-      setTestTo((prev) => prev || ec.email);
-    } catch {
-      // non-admin roles cannot fetch integration secrets
-    }
+      const [cfgs, trs, logs] = await Promise.all([
+        apiClient.listIntegrations(),
+        apiClient.listEmsTransfers(),
+        apiClient.listEmailLogs(),
+      ]);
+      setConfigs(cfgs);
+      setTransfers(trs);
+      setEmailLogs(logs);
 
-    const ems = cfgs.find((c) => c.provider === "employee_management");
-    if (ems) {
-      setEmsEnabled(ems.enabled);
-      setEmsBaseUrl(ems.baseUrl);
-      setEmsAuthMethod(ems.authMethod || "bearer");
       try {
-        const s = JSON.parse(ems.settingsJson || "{}");
-        if (s.createEmployeePath) setEmsCreatePath(s.createEmployeePath);
-        if (s.healthPath) setEmsHealthPath(s.healthPath);
-        if (s.fieldMapping) setMapping({ ...DEFAULT_EMS_FIELD_MAPPING, ...s.fieldMapping });
-      } catch {}
-    }
+        const ec = await apiClient.getEmailConfig();
+        setSmtpEnabled(ec.enabled);
+        setSmtpEmail(ec.email);
+        setSmtpFromName(ec.fromName);
+        setImapHost(ec.imapHost);
+        setImapPort(ec.imapPort);
+        setSmtpHost(ec.smtpHost);
+        setSmtpPort(ec.smtpPort);
+        setSmtpSecure(ec.secure);
+        setSmtpStatus(ec.connectionStatus);
+        setSmtpLastSync(ec.lastSyncAt || null);
+        setSmtpLastError(ec.lastError);
+        setSmtpHasSecret(ec.hasSecret);
+        setSmtpMasked(ec.maskedSecret);
+        setTestTo((prev) => prev || ec.email);
+      } catch {
+        // non-admin roles cannot fetch integration secrets
+      }
 
-    try {
-      const gc = await apiClient.getGoogleConfig();
-      setGClientId(gc.clientId);
-      setGRedirect(gc.redirectUri || "http://localhost:3000/");
-      setGServiceAccount(gc.serviceAccountEmail);
-      setGAltClientId(gc.altClientId);
-      setGHasSecret(gc.hasClientSecret);
-      setGMaskedSecret(gc.maskedClientSecret);
-      setGAuthorized(gc.isAuthorized);
-      setGConnectedEmail(gc.connectedEmail);
-      setGStatus(gc.connectionStatus);
-      setGLastSync(gc.lastSyncAt || null);
-      setGLastError(gc.lastError);
-    } catch {
-      // non-admin roles cannot fetch OAuth secrets
+      const ems = cfgs.find((c) => c.provider === "employee_management");
+      if (ems) {
+        setEmsEnabled(ems.enabled);
+        setEmsBaseUrl(ems.baseUrl);
+        setEmsAuthMethod(ems.authMethod || "bearer");
+        try {
+          const s = JSON.parse(ems.settingsJson || "{}");
+          if (s.createEmployeePath) setEmsCreatePath(s.createEmployeePath);
+          if (s.healthPath) setEmsHealthPath(s.healthPath);
+          if (s.fieldMapping) setMapping({ ...DEFAULT_EMS_FIELD_MAPPING, ...s.fieldMapping });
+        } catch {}
+      }
+
+      try {
+        const gc = await apiClient.getGoogleConfig();
+        setGClientId(gc.clientId);
+        setGRedirect(gc.redirectUri || "http://localhost:3000/");
+        setGServiceAccount(gc.serviceAccountEmail);
+        setGAltClientId(gc.altClientId);
+        setGHasSecret(gc.hasClientSecret);
+        setGMaskedSecret(gc.maskedClientSecret);
+        setGAuthorized(gc.isAuthorized);
+        setGConnectedEmail(gc.connectedEmail);
+        setGStatus(gc.connectionStatus);
+        setGLastSync(gc.lastSyncAt || null);
+        setGLastError(gc.lastError);
+      } catch {
+        // non-admin roles cannot fetch OAuth secrets
+      }
+    } finally {
+      setLoading(false);
     }
   }
 
@@ -213,14 +221,16 @@ export function IntegrationsView({
   const emsCfg = configs.find((c) => c.provider === "employee_management");
   const isAdmin = ["ORG_ADMIN", "SUPER_ADMIN"].includes(user.role);
 
+  if (loading && configs.length === 0) {
+    return <FormSkeleton />;
+  }
+
   return (
-    <div className="space-y-5">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight">Integrations</h1>
-        <p className="text-sm text-muted-foreground">
-          Manage Email (SMTP/IMAP), Employee Management API, and Google Calendar/Meet.
-        </p>
-      </div>
+    <MotionPage className="space-y-5">
+      <PageHeader
+        title="Integrations"
+        description="Manage Email (SMTP/IMAP), Employee Management API, and Google Calendar/Meet."
+      />
 
       <Tabs value={tab} onValueChange={setTab}>
         <TabsList className="flex-wrap">
@@ -758,6 +768,6 @@ export function IntegrationsView({
         </TabsContent>
 
       </Tabs>
-    </div>
+    </MotionPage>
   );
 }
