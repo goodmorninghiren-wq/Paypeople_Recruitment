@@ -93,7 +93,7 @@ export function makeDefaultAssignForm(): AssignFormState {
     allowNavigation: true,
     randomiseQuestions: false,
     strictWindowCap: true,
-    sendEmail: true,
+    sendEmail: false,
     customSubject: "",
     customMessage: "",
   };

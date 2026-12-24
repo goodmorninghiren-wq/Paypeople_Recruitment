@@ -82,7 +82,7 @@ export function CreateOfferDialog({
   const [letterContent, setLetterContent] = useState("");
   const [letterEdited, setLetterEdited] = useState(false);
   const [showPreview, setShowPreview] = useState(false);
-  const [sendEmail, setSendEmail] = useState(true);
+  const [sendEmail, setSendEmail] = useState(false);
   const [emailSubject, setEmailSubject] = useState("");
   const [emailNote, setEmailNote] = useState("");
   const [saving, setSaving] = useState(false);
@@ -117,7 +117,7 @@ export function CreateOfferDialog({
       setReportingManager("");
       setEmploymentTerms(defaultTpl?.employmentTerms || "");
       setStatus("Draft");
-      setSendEmail(true);
+      setSendEmail(false);
     }
   }, [open, prefillOffer, defaultTpl?.id, defaultTpl?.employmentTerms]);
 
@@ -287,7 +287,7 @@ export function CreateOfferDialog({
               </div>
               <div className="space-y-1">
                 <Label>Initial Offer Status</Label>
-                <Select value={status} onValueChange={setStatus}>
+                <Select value={status} onValueChange={(v) => { setStatus(v); setSendEmail(v === "Released"); }}>
                   <SelectTrigger className="bg-background"><SelectValue /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="Draft">Save as Draft</SelectItem>

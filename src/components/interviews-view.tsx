@@ -71,7 +71,7 @@ export function InterviewsView({
     location: "Online (Google Meet)",
     meetingLink: "",
     instructions: "",
-    sendInvite: true,
+    sendInvite: false,
   });
   const [fbForm, setFbForm] = useState({
     technicalScore: 4, communicationScore: 4, problemSolvingScore: 4, experienceScore: 4, skillsScore: 4,
@@ -162,8 +162,12 @@ export function InterviewsView({
       setAppSearch("");
       toast.success(
         created.meetingLink
-          ? "Interview scheduled & Google Meet ready!"
-          : "Interview scheduled! Invite queued."
+          ? form.sendInvite
+            ? "Interview scheduled, Google Meet ready & invite queued!"
+            : "Interview scheduled & Google Meet ready!"
+          : form.sendInvite
+            ? "Interview scheduled! Invite queued."
+            : "Interview scheduled!"
       );
       void load(page, pageSize);
     } catch (err) {

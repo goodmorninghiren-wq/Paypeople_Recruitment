@@ -182,6 +182,22 @@ function buildMultipartGmailRaw(params: {
   return parts.join("\r\n");
 }
 
+export function isPlaceholderDemoEmail(email: string): boolean {
+  const lower = (email || "").trim().toLowerCase();
+  if (!lower || !lower.includes("@")) return true;
+  const domain = lower.split("@")[1] || "";
+  return (
+    domain === "example.com" ||
+    domain === "example.org" ||
+    domain === "example.net" ||
+    domain === "attitude360.com" ||
+    domain === "vertexlabs.com" ||
+    domain === "vertex-candidate.example" ||
+    domain.endsWith(".example") ||
+    domain.endsWith(".local")
+  );
+}
+
 export async function sendOrLogEmail(params: {
   organizationId: string;
   candidateId?: string | null;
@@ -199,6 +215,28 @@ export async function sendOrLogEmail(params: {
       ? `\n\n[Attachments: ${params.attachments.map((a) => a.filename).join(", ")}]`
       : "";
   const safeLoggedBody = (params.logBody ?? params.body) + attachNote;
+
+  // Guard: never transmit real SMTP emails to seeded demo / placeholder addresses
+  if (isPlaceholderDemoEmail(params.toEmail)) {
+    const log = await db.emailLog.create({
+      data: {
+        organizationId: params.organizationId,
+        candidateId: params.candidateId ?? null,
+        toEmail: params.toEmail,
+        subject: params.subject,
+        body: safeLoggedBody,
+        templateKey: params.templateKey ?? "",
+        status: "Skipped",
+        provider: "smtp",
+        errorMessage: "Skipped external delivery to demo/placeholder email address",
+      },
+    });
+    return {
+      id: log.id,
+      status: "Skipped",
+      message: `Skipped external email to placeholder/demo address (${params.toEmail}). Update candidate with a real email to deliver.`,
+    };
+  }
 
   // 1. Try real SMTP first if enabled & configured
   const smtp = await getSmtpConfig(params.organizationId);

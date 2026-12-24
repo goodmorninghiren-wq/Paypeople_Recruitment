@@ -125,7 +125,7 @@ export const POST = async (req: Request) =>
     const durationMinutes = Math.max(15, num(body.durationMinutes, 45));
     const interviewerEmail = str(body.interviewerEmail).trim();
 
-    // Sync to Google Calendar & Meet if connected
+    // Sync to Google Calendar & Meet if connected (respects sendInvite & skips demo addresses)
     const calSync = await syncInterviewToGoogleCalendar({
       organizationId: user.organizationId,
       interviewId: "pending",
@@ -135,6 +135,7 @@ export const POST = async (req: Request) =>
       time,
       durationMinutes,
       attendees: [app.candidate.email, interviewerEmail].filter(Boolean),
+      sendUpdates: body.sendInvite === false ? "none" : "all",
     });
 
     const interview = await db.interview.create({

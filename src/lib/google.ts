@@ -230,6 +230,7 @@ export async function syncInterviewToGoogleCalendar(params: {
   attendees: string[];
   existingEventId?: string;
   cancel?: boolean;
+  sendUpdates?: "all" | "none";
 }): Promise<{ synced: boolean; googleEventId: string; meetingLink: string; error?: string }> {
   const { token, error } = await getValidGoogleAccessToken(params.organizationId);
   if (!token) {
@@ -241,10 +242,28 @@ export async function syncInterviewToGoogleCalendar(params: {
     };
   }
 
+  // Filter out seeded demo/placeholder emails so Google Calendar never emails fake addresses like admin@attitude360.com or @example.com
+  const realAttendees = params.attendees
+    .map((e) => (e || "").trim())
+    .filter((e) => {
+      if (!e || !e.includes("@")) return false;
+      const domain = e.toLowerCase().split("@")[1] || "";
+      return (
+        domain !== "example.com" &&
+        domain !== "example.org" &&
+        domain !== "example.net" &&
+        domain !== "attitude360.com" &&
+        domain !== "vertexlabs.com" &&
+        domain !== "vertex-candidate.example" &&
+        !domain.endsWith(".example")
+      );
+    });
+  const notifyParam = params.sendUpdates === "none" || realAttendees.length === 0 ? "none" : "all";
+
   try {
     if (params.cancel && params.existingEventId) {
       const res = await fetch(
-        `https://www.googleapis.com/calendar/v3/calendars/primary/events/${encodeURIComponent(params.existingEventId)}?sendUpdates=all`,
+        `https://www.googleapis.com/calendar/v3/calendars/primary/events/${encodeURIComponent(params.existingEventId)}?sendUpdates=${notifyParam}`,
         {
           method: "DELETE",
           headers: { Authorization: `Bearer ${token}` },
@@ -265,7 +284,7 @@ export async function syncInterviewToGoogleCalendar(params: {
       description: params.description,
       start: { dateTime: startDt.toISOString() },
       end: { dateTime: endDt.toISOString() },
-      attendees: params.attendees.filter(Boolean).map((email) => ({ email })),
+      attendees: realAttendees.map((email) => ({ email })),
       conferenceData: {
         createRequest: {
           requestId: crypto.randomUUID(),
@@ -276,8 +295,8 @@ export async function syncInterviewToGoogleCalendar(params: {
 
     const isUpdate = Boolean(params.existingEventId);
     const url = isUpdate
-      ? `https://www.googleapis.com/calendar/v3/calendars/primary/events/${encodeURIComponent(params.existingEventId!)}?conferenceDataVersion=1&sendUpdates=all`
-      : "https://www.googleapis.com/calendar/v3/calendars/primary/events?conferenceDataVersion=1&sendUpdates=all";
+      ? `https://www.googleapis.com/calendar/v3/calendars/primary/events/${encodeURIComponent(params.existingEventId!)}?conferenceDataVersion=1&sendUpdates=${notifyParam}`
+      : `https://www.googleapis.com/calendar/v3/calendars/primary/events?conferenceDataVersion=1&sendUpdates=${notifyParam}`;
 
     const res = await fetch(url, {
       method: isUpdate ? "PATCH" : "POST",
