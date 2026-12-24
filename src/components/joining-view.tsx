@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Download, Search, Send } from "lucide-react";
+import { Download, Mail, Search, Send } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -159,9 +159,31 @@ export function JoiningView({ onNavigate }: { user: SessionUser; onNavigate: (na
                     ) : (
                       <Badge variant="outline" className="text-[10px]">Ready for EMS Transfer / Export</Badge>
                     )}
-                    <Button size="sm" variant="secondary" onClick={() => onNavigate({ view: "candidate-detail", candidateId: j.candidateId })}>
-                      <Send className="mr-1.5 h-3 w-3" /> Open Transfer Workflow
-                    </Button>
+                    <div className="flex flex-wrap gap-1.5">
+                      <a href={apiClient.joiningPdfUrl(j.id, true)} title="Download Joining Confirmation Letter PDF">
+                        <Button size="sm" variant="outline" className="h-8 text-xs">
+                          <Download className="mr-1 h-3 w-3" /> Joining PDF
+                        </Button>
+                      </a>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="h-8 text-xs"
+                        onClick={async () => {
+                          try {
+                            const r = await apiClient.updateJoining(j.id, { action: "send_joining_letter" });
+                            toast[r.emailStatus === "Sent" ? "success" : "warning"](r.emailMessage || `Email: ${r.emailStatus}`);
+                          } catch (err) {
+                            toast.error(err instanceof Error ? err.message : "Failed to email joining letter");
+                          }
+                        }}
+                      >
+                        <Mail className="mr-1 h-3 w-3" /> Email Letter
+                      </Button>
+                      <Button size="sm" variant="secondary" className="h-8 text-xs" onClick={() => onNavigate({ view: "candidate-detail", candidateId: j.candidateId })}>
+                        <Send className="mr-1.5 h-3 w-3" /> EMS Transfer
+                      </Button>
+                    </div>
                   </div>
                 </CardContent>
               </Card>

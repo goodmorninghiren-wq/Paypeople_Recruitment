@@ -132,6 +132,56 @@ export async function verifyAndTestSmtp(params: {
   }
 }
 
+export type EmailAttachment = {
+  filename: string;
+  content: Buffer;
+  contentType?: string;
+};
+
+function buildMultipartGmailRaw(params: {
+  to: string;
+  subject: string;
+  html: string;
+  attachments?: EmailAttachment[];
+}): string {
+  if (!params.attachments || params.attachments.length === 0) {
+    return [
+      `To: ${params.to}`,
+      `Subject: ${params.subject}`,
+      "MIME-Version: 1.0",
+      "Content-Type: text/html; charset=utf-8",
+      "",
+      params.html,
+    ].join("\r\n");
+  }
+  const boundary = `pp_mix_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const parts: string[] = [
+    `To: ${params.to}`,
+    `Subject: ${params.subject}`,
+    "MIME-Version: 1.0",
+    `Content-Type: multipart/mixed; boundary="${boundary}"`,
+    "",
+    `--${boundary}`,
+    "Content-Type: text/html; charset=utf-8",
+    "Content-Transfer-Encoding: 7bit",
+    "",
+    params.html,
+  ];
+  for (const att of params.attachments) {
+    const b64 = att.content.toString("base64").replace(/(.{76})/g, "$1\r\n");
+    parts.push(
+      `--${boundary}`,
+      `Content-Type: ${att.contentType || "application/pdf"}; name="${att.filename}"`,
+      "Content-Transfer-Encoding: base64",
+      `Content-Disposition: attachment; filename="${att.filename}"`,
+      "",
+      b64
+    );
+  }
+  parts.push(`--${boundary}--`, "");
+  return parts.join("\r\n");
+}
+
 export async function sendOrLogEmail(params: {
   organizationId: string;
   candidateId?: string | null;
@@ -141,9 +191,14 @@ export async function sendOrLogEmail(params: {
   html?: string;
   logBody?: string;
   templateKey?: string;
+  attachments?: EmailAttachment[];
 }): Promise<{ id: string; status: string; message: string }> {
   const htmlContent = params.html || params.body.replace(/\n/g, "<br/>");
-  const safeLoggedBody = params.logBody ?? params.body;
+  const attachNote =
+    params.attachments && params.attachments.length > 0
+      ? `\n\n[Attachments: ${params.attachments.map((a) => a.filename).join(", ")}]`
+      : "";
+  const safeLoggedBody = (params.logBody ?? params.body) + attachNote;
 
   // 1. Try real SMTP first if enabled & configured
   const smtp = await getSmtpConfig(params.organizationId);
@@ -156,6 +211,11 @@ export async function sendOrLogEmail(params: {
         subject: params.subject,
         text: params.body,
         html: htmlContent,
+        attachments: params.attachments?.map((a) => ({
+          filename: a.filename,
+          content: a.content,
+          contentType: a.contentType || "application/pdf",
+        })),
       });
       const log = await db.emailLog.create({
         data: {
@@ -202,14 +262,12 @@ export async function sendOrLogEmail(params: {
 
   if (cfg?.enabled && accessToken && cfg.connectionStatus === "Connected") {
     try {
-      const rawMime = [
-        `To: ${params.toEmail}`,
-        `Subject: ${params.subject}`,
-        "MIME-Version: 1.0",
-        "Content-Type: text/html; charset=utf-8",
-        "",
-        htmlContent,
-      ].join("\r\n");
+      const rawMime = buildMultipartGmailRaw({
+        to: params.toEmail,
+        subject: params.subject,
+        html: htmlContent,
+        attachments: params.attachments,
+      });
       const encoded = Buffer.from(rawMime)
         .toString("base64")
         .replace(/\+/g, "-")

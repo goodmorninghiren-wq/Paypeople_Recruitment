@@ -200,6 +200,7 @@ export type Offer = {
   applicationId: string;
   candidateId: string;
   jobId: string;
+  templateId?: string | null;
   version: number;
   designation: string;
   offeredCompensation: string;
@@ -217,6 +218,7 @@ export type Offer = {
   createdAt: string;
   candidate?: { id: string; name: string; email: string; phone?: string };
   job?: { id: string; title: string; department?: string; location?: string };
+  template?: { id: string; name: string } | null;
 };
 
 export type JoiningRecord = {
@@ -574,16 +576,25 @@ export const apiClient = {
 
   /* offers */
   listOffers: () => api<Offer[]>("/api/offers"),
-  createOffer: (data: Record<string, unknown>) => api<Offer>("/api/offers", { method: "POST", body: JSON.stringify(data) }),
-  updateOffer: (id: string, data: Record<string, unknown>) => api<Offer>(`/api/offers/${id}`, { method: "PUT", body: JSON.stringify(data) }),
+  createOffer: (data: Record<string, unknown>) =>
+    api<Offer & { emailStatus?: string; emailMessage?: string }>("/api/offers", { method: "POST", body: JSON.stringify(data) }),
+  updateOffer: (id: string, data: Record<string, unknown>) =>
+    api<Offer & { emailStatus?: string; emailMessage?: string; ok?: boolean }>(`/api/offers/${id}`, { method: "PUT", body: JSON.stringify(data) }),
+  offerPdfUrl: (id: string, download = false) => `/api/offers/${id}/pdf${download ? "?download=1" : ""}`,
   listOfferTemplates: () => api<OfferTemplate[]>("/api/offer-templates"),
   createOfferTemplate: (data: Partial<OfferTemplate>) =>
     api<OfferTemplate>("/api/offer-templates", { method: "POST", body: JSON.stringify(data) }),
+  updateOfferTemplate: (data: Partial<OfferTemplate> & { id: string }) =>
+    api<OfferTemplate>("/api/offer-templates", { method: "PUT", body: JSON.stringify(data) }),
+  deleteOfferTemplate: (id: string) =>
+    api<{ ok: boolean }>(`/api/offer-templates?id=${encodeURIComponent(id)}`, { method: "DELETE" }),
 
   /* joining */
   listJoining: () => api<JoiningRecord[]>("/api/joining"),
   createJoining: (data: Record<string, unknown>) => api<JoiningRecord>("/api/joining", { method: "POST", body: JSON.stringify(data) }),
-  updateJoining: (id: string, data: Record<string, unknown>) => api<JoiningRecord>(`/api/joining/${id}`, { method: "PUT", body: JSON.stringify(data) }),
+  updateJoining: (id: string, data: Record<string, unknown>) =>
+    api<JoiningRecord & { ok?: boolean; emailStatus?: string; emailMessage?: string }>(`/api/joining/${id}`, { method: "PUT", body: JSON.stringify(data) }),
+  joiningPdfUrl: (id: string, download = false) => `/api/joining/${id}/pdf${download ? "?download=1" : ""}`,
   listJoiningChecklist: () => api<ChecklistItem[]>("/api/joining-checklist"),
   addJoiningChecklistItem: (data: { label: string; description?: string; isMandatory?: boolean }) =>
     api<ChecklistItem>("/api/joining-checklist", { method: "POST", body: JSON.stringify(data) }),
