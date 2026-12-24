@@ -694,13 +694,13 @@ export function CredentialsRevealDialog({
 
   return (
     <Dialog open={Boolean(items)} onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="max-h-[92vh] max-w-2xl overflow-y-auto">
+      <DialogContent className="max-h-[92vh] max-w-2xl overflow-y-auto overflow-x-hidden">
         <DialogHeader>
-          <div className="flex items-start gap-3">
+          <div className="flex items-start gap-3 pr-6">
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-500/10 text-emerald-600">
               <ShieldCheck className="h-5 w-5" />
             </div>
-            <div>
+            <div className="min-w-0">
               <DialogTitle className="text-lg">
                 Assessment Credentials Ready ({list.length})
               </DialogTitle>
@@ -715,29 +715,29 @@ export function CredentialsRevealDialog({
           <span className="text-muted-foreground">
             Share the link, ID &amp; password with the candidate via Email or copy the ready-to-send message.
           </span>
-          <Button size="sm" variant="outline" className="h-7 text-[11px]" onClick={downloadCsv}>
+          <Button size="sm" variant="outline" className="h-7 shrink-0 text-[11px]" onClick={downloadCsv}>
             <Download className="mr-1 h-3 w-3" /> Export CSV
           </Button>
         </div>
 
-        <div className="space-y-3">
+        <div className="space-y-3 min-w-0">
           {list.map((c, idx) => (
-            <div key={c.tempLoginId} className="space-y-3 rounded-xl border bg-card p-4 shadow-xs">
+            <div key={c.tempLoginId} className="space-y-3 rounded-xl border bg-card p-4 shadow-xs min-w-0">
               {/* Candidate Header */}
               <div className="flex flex-wrap items-start justify-between gap-2">
-                <div className="flex items-center gap-2.5">
+                <div className="flex min-w-0 flex-1 items-center gap-2.5">
                   <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-primary/10 text-xs font-bold text-primary">
                     {c.candidateName.slice(0, 2).toUpperCase()}
                   </div>
-                  <div>
-                    <p className="text-sm font-semibold">{c.candidateName}</p>
-                    <p className="text-[11px] text-muted-foreground">
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-semibold">{c.candidateName}</p>
+                    <p className="break-words text-[11px] text-muted-foreground">
                       {c.candidateEmail || "No email address on file"}
                       {c.title ? ` · ${c.title}` : ""}
                     </p>
                   </div>
                 </div>
-                <div className="flex flex-wrap items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                   <Badge variant="outline" className={`text-[10px] ${emailBadgeClass(c.emailStatus)}`}>
                     <Mail className="mr-1 h-3 w-3" />
                     {c.emailStatus ? `Email: ${c.emailStatus}` : "Email: Not Sent"}
@@ -764,55 +764,55 @@ export function CredentialsRevealDialog({
               )}
 
               {/* Direct Portal Link */}
-              <div className="space-y-1 rounded-lg border bg-muted/30 p-2.5">
-                <div className="flex items-center justify-between text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+              <div className="space-y-1.5 rounded-lg border bg-muted/30 p-2.5 min-w-0">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
                   <span className="flex items-center gap-1"><Link2 className="h-3 w-3" /> Assessment Portal Link</span>
-                  <div className="flex gap-1">
+                  <div className="flex shrink-0 gap-1">
                     <Button
                       size="sm"
                       variant="ghost"
-                      className="h-5 px-1.5 text-[10px]"
+                      className="h-6 px-2 text-[10px]"
                       onClick={() => copyVal(c.accessUrl, `${c.tempLoginId}-url`, "Link")}
                     >
                       {copiedKey === `${c.tempLoginId}-url` ? <Check className="mr-1 h-3 w-3 text-emerald-600" /> : <Copy className="mr-1 h-3 w-3" />}
                       Copy Link
                     </Button>
                     <a href={c.accessUrl} target="_blank" rel="noreferrer">
-                      <Button size="sm" variant="ghost" className="h-5 px-1.5 text-[10px]">
+                      <Button size="sm" variant="ghost" className="h-6 px-2 text-[10px]">
                         <ExternalLink className="mr-1 h-3 w-3" /> Open
                       </Button>
                     </a>
                   </div>
                 </div>
-                <p className="truncate font-mono text-xs text-primary">{c.accessUrl}</p>
+                <p className="break-all rounded bg-background/80 px-2 py-1.5 font-mono text-[11px] text-primary">{c.accessUrl}</p>
               </div>
 
               {/* Temporary ID & Password */}
               <div className="grid gap-2 sm:grid-cols-2">
-                <div className="flex items-center justify-between rounded-lg border bg-muted/30 px-3 py-2">
-                  <div>
+                <div className="flex items-center justify-between gap-2 rounded-lg border bg-muted/30 px-3 py-2 min-w-0">
+                  <div className="min-w-0">
                     <p className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">Temporary ID</p>
-                    <p className="font-mono text-sm font-bold tracking-tight">{c.tempLoginId}</p>
+                    <p className="truncate font-mono text-sm font-bold tracking-tight">{c.tempLoginId}</p>
                   </div>
                   <Button
                     size="sm"
                     variant="outline"
-                    className="h-7 px-2 text-[11px]"
+                    className="h-7 shrink-0 px-2 text-[11px]"
                     onClick={() => copyVal(c.tempLoginId, `${c.tempLoginId}-id`, "Temporary ID")}
                   >
                     {copiedKey === `${c.tempLoginId}-id` ? <Check className="h-3 w-3 text-emerald-600" /> : <Copy className="h-3 w-3" />}
                   </Button>
                 </div>
 
-                <div className="flex items-center justify-between rounded-lg border border-primary/30 bg-primary/5 px-3 py-2">
-                  <div>
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-primary/30 bg-primary/5 px-3 py-2 min-w-0">
+                  <div className="min-w-0">
                     <p className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">Temporary Password</p>
-                    <p className="font-mono text-sm font-bold tracking-wide text-primary">{c.tempPassword}</p>
+                    <p className="truncate font-mono text-sm font-bold tracking-wide text-primary">{c.tempPassword}</p>
                   </div>
                   <Button
                     size="sm"
                     variant="outline"
-                    className="h-7 px-2 text-[11px]"
+                    className="h-7 shrink-0 px-2 text-[11px]"
                     onClick={() => copyVal(c.tempPassword, `${c.tempLoginId}-pwd`, "Password")}
                   >
                     {copiedKey === `${c.tempLoginId}-pwd` ? <Check className="h-3 w-3 text-emerald-600" /> : <Copy className="h-3 w-3" />}
@@ -822,7 +822,7 @@ export function CredentialsRevealDialog({
 
               {/* Window + Copy Full Invite */}
               <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-[11px] text-muted-foreground">
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2 min-w-0">
                   {c.durationMinutes && (
                     <span className="inline-flex items-center gap-1"><Clock className="h-3 w-3" /> {c.durationMinutes} min</span>
                   )}
@@ -835,7 +835,7 @@ export function CredentialsRevealDialog({
                 <Button
                   size="sm"
                   variant="secondary"
-                  className="h-7 text-[11px]"
+                  className="h-7 shrink-0 text-[11px]"
                   onClick={() => copyVal(buildFullInvite(c), `${c.tempLoginId}-all`, "Full Invitation")}
                 >
                   <KeyRound className="mr-1 h-3 w-3" /> Copy Full Invite
