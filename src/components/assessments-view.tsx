@@ -1,32 +1,39 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import {
+  ArrowRight,
   Award,
   BarChart3,
+  Camera,
   CheckCircle2,
   ClipboardCheck,
   Clock,
   Copy,
   Download,
-  ExternalLink,
   FileQuestion,
   KeyRound,
+  Mail,
+  Mic,
   Plus,
   Printer,
   RefreshCw,
+  RotateCcw,
+  Search,
   Video,
   XCircle,
 } from "lucide-react";
 import { toast } from "sonner";
 import { AssessmentTemplateStudio } from "@/components/assessment-template-studio";
 import type { StudioTemplate } from "@/components/assessment-template-modals";
+import {
+  AssignVirtualInterviewDialog,
+  CredentialsRevealDialog,
+  type CreatedCredentialItem,
+} from "@/components/assessment-assign-dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { Textarea } from "@/components/ui/textarea";
-import { Switch } from "@/components/ui/switch";
 import { Badge } from "@/components/ui/badge";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -37,26 +44,80 @@ import { apiClient, Candidate, Job, SessionUser } from "@/lib/client";
 
 type Template = StudioTemplate;
 type Assignment = {
-  id: string; title: string; scheduledDate: string; availableFrom: string; availableUntil: string;
-  durationMinutes: number; totalMarks: number; status: string; tempLoginId: string; revokedAt?: string | null;
-  enableCamera: boolean; enableMicrophone: boolean;
-  candidate: { id: string; name: string; email: string } | null;
+  id: string;
+  title: string;
+  scheduledDate: string;
+  availableFrom: string;
+  availableUntil: string;
+  durationMinutes: number;
+  totalMarks: number;
+  status: string;
+  tempLoginId: string;
+  revokedAt?: string | null;
+  enableCamera: boolean;
+  enableMicrophone: boolean;
+  candidate: { id: string; name: string; email: string; candidateCode?: string } | null;
   job: { id: string; title: string } | null;
   template: { id: string; name: string };
-  latestAttempt: { id: string; status: string; finalScore: number; percentage: number; passStatus: string; evaluationStatus: string; submissionRef: string } | null;
+  latestAttempt: {
+    id: string;
+    status: string;
+    finalScore: number;
+    percentage: number;
+    passStatus: string;
+    evaluationStatus: string;
+    submissionRef: string;
+  } | null;
   activityCount: number;
 };
+
 type AttemptRow = {
-  id: string; submissionRef: string; status: string; evaluationStatus: string; passStatus: string;
-  objectiveScore: number; descriptiveScore: number; negativeMarksTotal: number; finalScore: number;
-  totalPossibleMarks: number; percentage: number; timeTakenSeconds: number; startedAt: string;
-  submittedAt: string | null; questionSnapshotJson: string; sectionAnalyticsJson: string; topicAnalyticsJson: string;
+  id: string;
+  submissionRef: string;
+  status: string;
+  evaluationStatus: string;
+  passStatus: string;
+  objectiveScore: number;
+  descriptiveScore: number;
+  negativeMarksTotal: number;
+  finalScore: number;
+  totalPossibleMarks: number;
+  percentage: number;
+  timeTakenSeconds: number;
+  startedAt: string;
+  submittedAt: string | null;
+  questionSnapshotJson: string;
+  sectionAnalyticsJson: string;
+  topicAnalyticsJson: string;
   candidate: { name: string; email: string } | null;
   job: { title: string } | null;
   assignment: { title: string; template: { name: string } };
-  answers: { id: string; questionId: string; answerJson: string; marksAwarded: number; isCorrect: boolean | null; evaluationStatus: string; evaluatorComment: string }[];
+  answers: {
+    id: string;
+    questionId: string;
+    answerJson: string;
+    marksAwarded: number;
+    isCorrect: boolean | null;
+    evaluationStatus: string;
+    evaluatorComment: string;
+  }[];
   activityLogs: { id: string; eventType: string; detail: string; createdAt: string }[];
   markAudits: { id: string; previousMarks: number; updatedMarks: number; changedByName: string; reason: string; createdAt: string }[];
+};
+
+const ASSIGN_STATUS_STYLE: Record<string, string> = {
+  Active: "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400",
+  Upcoming: "border-blue-500/40 bg-blue-500/10 text-blue-700 dark:text-blue-400",
+  Completed: "border-cyan-500/40 bg-cyan-500/10 text-cyan-700 dark:text-cyan-400",
+  Expired: "border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-400",
+  Cancelled: "border-red-500/40 bg-red-500/10 text-red-700 dark:text-red-400",
+  Revoked: "border-red-500/40 bg-red-500/10 text-red-700 dark:text-red-400",
+};
+
+const PASS_STYLE: Record<string, string> = {
+  Pass: "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400",
+  Fail: "border-red-500/40 bg-red-500/10 text-red-700 dark:text-red-400",
+  "Pending Evaluation": "border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-400",
 };
 
 async function jfetch<T>(url: string, init?: RequestInit): Promise<T> {
@@ -72,6 +133,7 @@ async function jfetch<T>(url: string, init?: RequestInit): Promise<T> {
 
 export function AssessmentsView({ user }: { user: SessionUser }) {
   const [tab, setTab] = useState("overview");
+  const [loading, setLoading] = useState(true);
   const [templates, setTemplates] = useState<Template[]>([]);
   const [assignments, setAssignments] = useState<Assignment[]>([]);
   const [attempts, setAttempts] = useState<AttemptRow[]>([]);
@@ -84,67 +146,128 @@ export function AssessmentsView({ user }: { user: SessionUser }) {
 
   // Schedule Assignment Dialog
   const [assignOpen, setAssignOpen] = useState(false);
-  const [assignForm, setAssignForm] = useState({
-    title: "", candidateIds: [] as string[], jobId: "", templateId: "",
-    availableFrom: new Date(Date.now() - 10 * 60_000).toISOString().slice(0, 16),
-    availableUntil: new Date(Date.now() + 2 * 24 * 60 * 60_000).toISOString().slice(0, 16),
-    durationMinutes: 45, enableCamera: true, enableMicrophone: true,
-    allowNavigation: true, randomiseQuestions: false, sendEmail: true,
-  });
+  const [prefillTpl, setPrefillTpl] = useState<Template | null>(null);
 
   // One-time credentials reveal modal
-  const [credsModal, setCredsModal] = useState<{
-    candidateName: string; accessUrl: string; tempLoginId: string; tempPassword: string; emailStatus?: string;
-  }[] | null>(null);
+  const [credsModal, setCredsModal] = useState<CreatedCredentialItem[] | null>(null);
 
-  // Evaluation detail drawer/dialog
+  // Scheduled filters
+  const [schedQ, setSchedQ] = useState("");
+  const [schedStatus, setSchedStatus] = useState("all");
+  const [schedTpl, setSchedTpl] = useState("all");
+
+  // Evaluation filters + drawer
+  const [evalQ, setEvalQ] = useState("");
+  const [evalPassFilter, setEvalPassFilter] = useState("all");
   const [evalAttempt, setEvalAttempt] = useState<AttemptRow | null>(null);
   const [gradeInputs, setGradeInputs] = useState<Record<string, { marks: number; comment: string; reason: string }>>({});
-
-  // Candidate comparison selection
   const [compareIds, setCompareIds] = useState<string[]>([]);
 
   async function load() {
-    const [t, a, ev, c, j] = await Promise.all([
-      jfetch<Template[]>("/api/assessments/templates"),
-      jfetch<Assignment[]>("/api/assessments/assignments"),
-      jfetch<{ analytics: Record<string, number>; attempts: AttemptRow[] }>("/api/assessments/evaluations"),
-      apiClient.listCandidates(),
-      apiClient.listJobs(),
-    ]);
-    setTemplates(t);
-    setAssignments(a);
-    setAttempts(ev.attempts);
-    setAnalytics(ev.analytics);
-    setCandidates(c);
-    setJobs(j);
+    setLoading(true);
+    try {
+      const [t, a, ev, c, j] = await Promise.all([
+        jfetch<Template[]>("/api/assessments/templates"),
+        jfetch<Assignment[]>("/api/assessments/assignments"),
+        jfetch<{ analytics: Record<string, number>; attempts: AttemptRow[] }>("/api/assessments/evaluations"),
+        apiClient.listCandidates(),
+        apiClient.listJobs(),
+      ]);
+      setTemplates(t);
+      setAssignments(a);
+      setAttempts(ev.attempts);
+      setAnalytics(ev.analytics);
+      setCandidates(c);
+      setJobs(j);
+      if (evalAttempt) {
+        const fresh = ev.attempts.find((x) => x.id === evalAttempt.id) || null;
+        setEvalAttempt(fresh);
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to load assessments");
+    } finally {
+      setLoading(false);
+    }
   }
 
   useEffect(() => {
-    load().catch(() => {});
+    load();
   }, []);
 
-  const compareData = attempts
-    .filter((a) => compareIds.includes(a.id))
-    .map((a) => ({
-      name: a.candidate?.name || a.submissionRef,
-      percentage: a.percentage,
-      objective: a.objectiveScore,
-      descriptive: a.descriptiveScore,
-    }));
+  const filteredAssignments = useMemo(() => {
+    const q = schedQ.trim().toLowerCase();
+    return assignments.filter((a) => {
+      const effectiveStatus = a.revokedAt ? "Revoked" : a.status;
+      if (schedStatus !== "all" && effectiveStatus !== schedStatus) return false;
+      if (schedTpl !== "all" && a.template.id !== schedTpl) return false;
+      if (!q) return true;
+      return (
+        (a.candidate?.name || "").toLowerCase().includes(q) ||
+        (a.candidate?.email || "").toLowerCase().includes(q) ||
+        a.tempLoginId.toLowerCase().includes(q) ||
+        a.title.toLowerCase().includes(q) ||
+        (a.job?.title || "").toLowerCase().includes(q)
+      );
+    });
+  }, [assignments, schedQ, schedStatus, schedTpl]);
+
+  const filteredAttempts = useMemo(() => {
+    const q = evalQ.trim().toLowerCase();
+    return attempts.filter((a) => {
+      if (evalPassFilter !== "all" && a.passStatus !== evalPassFilter) return false;
+      if (!q) return true;
+      return (
+        (a.candidate?.name || "").toLowerCase().includes(q) ||
+        a.submissionRef.toLowerCase().includes(q) ||
+        a.assignment.template.name.toLowerCase().includes(q) ||
+        (a.job?.title || "").toLowerCase().includes(q)
+      );
+    });
+  }, [attempts, evalQ, evalPassFilter]);
+
+  const compareRows = attempts.filter((a) => compareIds.includes(a.id));
+  const compareData = compareRows.map((a) => ({
+    name: a.candidate?.name || a.submissionRef,
+    percentage: a.percentage,
+    objective: a.objectiveScore,
+    descriptive: a.descriptiveScore,
+  }));
 
   const chartData = attempts.slice(0, 8).map((a) => ({
     name: a.candidate?.name?.split(" ").slice(-1)[0] || a.submissionRef,
     score: a.percentage,
   }));
 
+  const pendingEvals = attempts.filter((a) => a.evaluationStatus === "Pending Evaluation");
+  const liveOrUpcoming = assignments.filter((a) => !a.revokedAt && ["Active", "Upcoming"].includes(a.status)).slice(0, 5);
+
   function printResultPdf(a: AttemptRow) {
     const secs = JSON.parse(a.sectionAnalyticsJson || "[]") as { name: string; obtained: number; max: number; percentage: number }[];
     const tops = JSON.parse(a.topicAnalyticsJson || "[]") as { topic: string; percentage: number; tag: string }[];
     const win = window.open("", "_blank", "width=820,height=900");
     if (!win) return;
-    win.document.write(`<html><head><title>Assessment Report — ${a.candidate?.name}</title><style>body{font-family:system-ui,sans-serif;max-width:740px;margin:32px auto;color:#111;line-height:1.5}h1{color:#001f5b;border-bottom:2px solid #06a2f5;padding-bottom:8px}table{width:100%;border-collapse:collapse;margin:12px 0;font-size:13px}th,td{border:1px solid #ddd;padding:6px 10px;text-align:left}th{background:#f1f5f9}</style></head><body><h1>${user.organizationName} — Assessment Performance Report</h1><p><strong>Candidate:</strong> ${a.candidate?.name || "-"} &nbsp;|&nbsp; <strong>Position:</strong> ${a.job?.title || "-"}<br/><strong>Template:</strong> ${a.assignment.template.name} &nbsp;|&nbsp; <strong>Ref:</strong> ${a.submissionRef}<br/><strong>Final Score:</strong> ${a.finalScore} / ${a.totalPossibleMarks} (${a.percentage}%) &nbsp;|&nbsp; <strong>Status:</strong> ${a.passStatus} (${a.evaluationStatus})</p><h3>Section-wise Performance</h3><table><tr><th>Section</th><th>Marks</th><th>Percentage</th></tr>${secs.map((s) => `<tr><td>${s.name}</td><td>${s.obtained} / ${s.max}</td><td>${s.percentage}%</td></tr>`).join("")}</table><h3>Topic-wise Analysis</h3><table><tr><th>Topic</th><th>Score %</th><th>Standing</th></tr>${tops.map((t) => `<tr><td>${t.topic}</td><td>${t.percentage}%</td><td>${t.tag}</td></tr>`).join("")}</table><script>window.print()</script></body></html>`);
+    win.document.write(
+      `<html><head><title>Assessment Report — ${a.candidate?.name}</title><style>body{font-family:system-ui,sans-serif;max-width:740px;margin:32px auto;color:#111;line-height:1.5}h1{color:#001f5b;border-bottom:2px solid #06a2f5;padding-bottom:8px}table{width:100%;border-collapse:collapse;margin:12px 0;font-size:13px}th,td{border:1px solid #ddd;padding:6px 10px;text-align:left}th{background:#f1f5f9}</style></head><body><h1>${user.organizationName} — Assessment Performance Report</h1><p><strong>Candidate:</strong> ${a.candidate?.name || "-"} &nbsp;|&nbsp; <strong>Position:</strong> ${a.job?.title || "-"}<br/><strong>Template:</strong> ${a.assignment.template.name} &nbsp;|&nbsp; <strong>Ref:</strong> ${a.submissionRef}<br/><strong>Final Score:</strong> ${a.finalScore} / ${a.totalPossibleMarks} (${a.percentage}%) &nbsp;|&nbsp; <strong>Status:</strong> ${a.passStatus} (${a.evaluationStatus})</p><h3>Section-wise Performance</h3><table><tr><th>Section</th><th>Marks</th><th>Percentage</th></tr>${secs.map((s) => `<tr><td>${s.name}</td><td>${s.obtained} / ${s.max}</td><td>${s.percentage}%</td></tr>`).join("")}</table><h3>Topic-wise Analysis</h3><table><tr><th>Topic</th><th>Score %</th><th>Standing</th></tr>${tops.map((t) => `<tr><td>${t.topic}</td><td>${t.percentage}%</td><td>${t.tag}</td></tr>`).join("")}</table><script>window.print()</script></body></html>`
+    );
     win.document.close();
+  }
+
+  async function regenerateCredentials(a: Assignment, sendEmail: boolean) {
+    try {
+      const r = await jfetch<CreatedCredentialItem>("/api/assessments/assignments", {
+        method: "PUT",
+        body: JSON.stringify({ id: a.id, action: "regenerate", sendEmail }),
+      });
+      setCredsModal([r]);
+      if (sendEmail) {
+        toast[r.emailStatus === "Sent" ? "success" : "warning"](r.emailMessage || `Credentials emailed (${r.emailStatus})`);
+      } else {
+        toast.success("Fresh credentials generated");
+      }
+      load();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to regenerate credentials");
+    }
   }
 
   return (
@@ -153,13 +276,25 @@ export function AssessmentsView({ user }: { user: SessionUser }) {
         <div>
           <h1 className="text-2xl font-bold tracking-tight">Virtual Interviews &amp; Assessments</h1>
           <p className="text-sm text-muted-foreground">
-            Reusable MCQ/Dropdown/Descriptive templates, expiring candidate credentials, server-side timer, live camera self-view &amp; auto-analytics.
+            Create question templates, assign timed assessments with email credentials, monitor attempts &amp; auto-grade results.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
-          <Button variant="outline" size="sm" onClick={() => load()}><RefreshCw className="mr-1.5 h-3.5 w-3.5" /> Refresh</Button>
-          <Button variant="outline" size="sm" onClick={() => { setTab("templates"); setTplOpen(true); }}><Plus className="mr-1.5 h-3.5 w-3.5" /> New Template</Button>
-          <Button size="sm" onClick={() => setAssignOpen(true)}><Video className="mr-1.5 h-3.5 w-3.5" /> Assign Virtual Interview</Button>
+          <Button variant="outline" size="sm" onClick={() => load()}>
+            <RefreshCw className={`mr-1.5 h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} /> Refresh
+          </Button>
+          <Button variant="outline" size="sm" onClick={() => { setTab("templates"); setTplOpen(true); }}>
+            <Plus className="mr-1.5 h-3.5 w-3.5" /> New Template
+          </Button>
+          <Button
+            size="sm"
+            onClick={() => {
+              setPrefillTpl(null);
+              setAssignOpen(true);
+            }}
+          >
+            <Video className="mr-1.5 h-3.5 w-3.5" /> Assign Virtual Interview
+          </Button>
         </div>
       </div>
 
@@ -173,30 +308,44 @@ export function AssessmentsView({ user }: { user: SessionUser }) {
 
         {/* OVERVIEW & ANALYTICS */}
         <TabsContent value="overview" className="space-y-4">
+          {pendingEvals.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs">
+              <div className="flex items-center gap-2">
+                <ClipboardCheck className="h-4 w-4 text-amber-600" />
+                <span>
+                  <strong>{pendingEvals.length} assessment(s)</strong> have descriptive questions waiting for manual evaluation.
+                </span>
+              </div>
+              <Button size="sm" variant="outline" className="h-7 bg-background text-xs" onClick={() => setTab("evaluations")}>
+                Review Pending <ArrowRight className="ml-1 h-3 w-3" />
+              </Button>
+            </div>
+          )}
+
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-8">
             {[
-              ["Scheduled", assignments.length, Video],
-              ["Active Now", analytics.activeAttempts ?? 0, Clock],
-              ["Completed", analytics.totalCompleted ?? 0, CheckCircle2],
-              ["Pending Eval", analytics.pendingEvaluation ?? 0, ClipboardCheck],
-              ["Avg Score", `${analytics.avgScore ?? 0}%`, Award],
-              ["Highest", `${analytics.highestScore ?? 0}%`, Award],
-              ["Passed", analytics.passCount ?? 0, CheckCircle2],
-              ["Failed", analytics.failCount ?? 0, XCircle],
-            ].map(([label, val, Icon]) => {
-              const I = Icon as typeof Award;
-              return (
-                <Card key={String(label)}>
-                  <CardContent className="p-3">
-                    <div className="flex items-center justify-between">
-                      <I className="h-3.5 w-3.5 text-primary" />
-                      <span className="text-lg font-bold tabular-nums">{val as string | number}</span>
-                    </div>
-                    <p className="mt-1 truncate text-[10px] font-medium text-muted-foreground">{label as string}</p>
-                  </CardContent>
-                </Card>
-              );
-            })}
+              { label: "Scheduled", val: assignments.length, Icon: Video, go: "scheduled" },
+              { label: "Active Now", val: analytics.activeAttempts ?? 0, Icon: Clock, go: "scheduled" },
+              { label: "Completed", val: analytics.totalCompleted ?? 0, Icon: CheckCircle2, go: "evaluations" },
+              { label: "Pending Eval", val: analytics.pendingEvaluation ?? 0, Icon: ClipboardCheck, go: "evaluations" },
+              { label: "Avg Score", val: `${analytics.avgScore ?? 0}%`, Icon: Award, go: "evaluations" },
+              { label: "Highest", val: `${analytics.highestScore ?? 0}%`, Icon: Award, go: "evaluations" },
+              { label: "Passed", val: analytics.passCount ?? 0, Icon: CheckCircle2, go: "evaluations" },
+              { label: "Failed", val: analytics.failCount ?? 0, Icon: XCircle, go: "evaluations" },
+            ].map(({ label, val, Icon, go }) => (
+              <button
+                key={label}
+                type="button"
+                onClick={() => setTab(go)}
+                className="rounded-xl border bg-card p-3 text-left transition-all hover:-translate-y-0.5 hover:border-primary/40 hover:shadow-xs"
+              >
+                <div className="flex items-center justify-between">
+                  <Icon className="h-3.5 w-3.5 text-primary" />
+                  <span className="text-lg font-bold tabular-nums">{val}</span>
+                </div>
+                <p className="mt-1 truncate text-[10px] font-medium text-muted-foreground">{label}</p>
+              </button>
+            ))}
           </div>
 
           <div className="grid gap-4 lg:grid-cols-2">
@@ -224,11 +373,18 @@ export function AssessmentsView({ user }: { user: SessionUser }) {
             <Card>
               <CardHeader className="pb-2">
                 <CardTitle className="text-sm">Candidate Comparison Chart</CardTitle>
-                <CardDescription className="text-xs">Check candidates in Evaluations tab to compare scores side-by-side.</CardDescription>
+                <CardDescription className="text-xs">Check candidates in Evaluations &amp; Results to compare scores side-by-side.</CardDescription>
               </CardHeader>
               <CardContent className="h-60">
                 {compareData.length === 0 ? (
-                  <div className="flex h-full items-center justify-center text-xs text-muted-foreground">Select 2+ attempts in Evaluations &amp; Results to compare.</div>
+                  <div className="flex h-full flex-col items-center justify-center gap-2 text-center text-xs text-muted-foreground">
+                    <span>Select 2+ attempts in Evaluations &amp; Results to compare.</span>
+                    {attempts.length >= 2 && (
+                      <Button size="sm" variant="outline" className="h-7 text-[11px]" onClick={() => setTab("evaluations")}>
+                        Open Evaluations <ArrowRight className="ml-1 h-3 w-3" />
+                      </Button>
+                    )}
+                  </div>
                 ) : (
                   <ResponsiveContainer width="100%" height="100%">
                     <BarChart data={compareData}>
@@ -239,6 +395,62 @@ export function AssessmentsView({ user }: { user: SessionUser }) {
                       <Bar dataKey="percentage" fill="#0fe4a5" radius={[4, 4, 0, 0]} />
                     </BarChart>
                   </ResponsiveContainer>
+                )}
+              </CardContent>
+            </Card>
+          </div>
+
+          <div className="grid gap-4 lg:grid-cols-2">
+            <Card>
+              <CardHeader className="pb-2">
+                <div className="flex items-center justify-between">
+                  <CardTitle className="text-sm">Active &amp; Upcoming Assessments</CardTitle>
+                  <Button variant="ghost" size="sm" className="h-7 text-[11px]" onClick={() => setTab("scheduled")}>
+                    View All →
+                  </Button>
+                </div>
+              </CardHeader>
+              <CardContent className="divide-y p-0 text-xs">
+                {liveOrUpcoming.length === 0 ? (
+                  <p className="p-6 text-center text-muted-foreground">No active/upcoming assignments. Click Assign Virtual Interview to invite a candidate.</p>
+                ) : (
+                  liveOrUpcoming.map((a) => (
+                    <div key={a.id} className="flex items-center justify-between gap-2 px-4 py-2.5">
+                      <div className="min-w-0">
+                        <p className="truncate font-semibold">{a.candidate?.name || "Candidate"}</p>
+                        <p className="truncate text-[11px] text-muted-foreground">{a.title} · {a.tempLoginId}</p>
+                      </div>
+                      <Badge variant="outline" className={`shrink-0 text-[10px] ${ASSIGN_STATUS_STYLE[a.status] || ""}`}>{a.status}</Badge>
+                    </div>
+                  ))
+                )}
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader className="pb-2">
+                <div className="flex items-center justify-between">
+                  <CardTitle className="text-sm">Recent Submissions &amp; Pending Grades</CardTitle>
+                  <Button variant="ghost" size="sm" className="h-7 text-[11px]" onClick={() => setTab("evaluations")}>
+                    Open Evaluations →
+                  </Button>
+                </div>
+              </CardHeader>
+              <CardContent className="divide-y p-0 text-xs">
+                {attempts.length === 0 ? (
+                  <p className="p-6 text-center text-muted-foreground">No candidate submissions yet.</p>
+                ) : (
+                  attempts.slice(0, 5).map((a) => (
+                    <div key={a.id} className="flex items-center justify-between gap-2 px-4 py-2.5">
+                      <div className="min-w-0">
+                        <p className="truncate font-semibold">{a.candidate?.name || a.submissionRef}</p>
+                        <p className="truncate text-[11px] text-muted-foreground">{a.assignment.template.name} · {a.finalScore}/{a.totalPossibleMarks} ({a.percentage}%)</p>
+                      </div>
+                      <Button size="sm" variant="secondary" className="h-6 shrink-0 text-[10px]" onClick={() => setEvalAttempt(a)}>
+                        Review
+                      </Button>
+                    </div>
+                  ))
                 )}
               </CardContent>
             </Card>
@@ -254,13 +466,7 @@ export function AssessmentsView({ user }: { user: SessionUser }) {
             createOpenExternal={tplOpen}
             onCreateOpenChange={setTplOpen}
             onAssignTemplate={(tpl) => {
-              setAssignForm((prev) => ({
-                ...prev,
-                templateId: tpl.id,
-                jobId: tpl.jobId || prev.jobId,
-                durationMinutes: tpl.durationMinutes || 45,
-                title: tpl.name,
-              }));
+              setPrefillTpl(tpl);
               setAssignOpen(true);
             }}
           />
@@ -269,6 +475,47 @@ export function AssessmentsView({ user }: { user: SessionUser }) {
         {/* SCHEDULED */}
         <TabsContent value="scheduled" className="space-y-3">
           <Card>
+            <CardContent className="flex flex-wrap items-center gap-2 p-3">
+              <div className="relative flex-1 min-w-[200px]">
+                <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
+                <Input
+                  placeholder="Search candidate, email, Temp ID, interview or job…"
+                  value={schedQ}
+                  onChange={(e) => setSchedQ(e.target.value)}
+                  className="h-8 pl-8 text-xs"
+                />
+              </div>
+              <Select value={schedStatus} onValueChange={setSchedStatus}>
+                <SelectTrigger className="h-8 w-36 text-xs"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All Statuses</SelectItem>
+                  <SelectItem value="Active">Active</SelectItem>
+                  <SelectItem value="Upcoming">Upcoming</SelectItem>
+                  <SelectItem value="Completed">Completed</SelectItem>
+                  <SelectItem value="Expired">Expired</SelectItem>
+                  <SelectItem value="Cancelled">Cancelled</SelectItem>
+                  <SelectItem value="Revoked">Revoked</SelectItem>
+                </SelectContent>
+              </Select>
+              <Select value={schedTpl} onValueChange={setSchedTpl}>
+                <SelectTrigger className="h-8 w-48 text-xs"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All Templates</SelectItem>
+                  {templates.map((t) => <SelectItem key={t.id} value={t.id}>{t.name}</SelectItem>)}
+                </SelectContent>
+              </Select>
+              {(schedQ || schedStatus !== "all" || schedTpl !== "all") && (
+                <Button variant="ghost" size="sm" className="h-8 text-xs" onClick={() => { setSchedQ(""); setSchedStatus("all"); setSchedTpl("all"); }}>
+                  <RotateCcw className="mr-1 h-3 w-3" /> Reset
+                </Button>
+              )}
+              <span className="ml-auto text-[11px] text-muted-foreground">
+                Showing <strong className="text-foreground">{filteredAssignments.length}</strong> of {assignments.length}
+              </span>
+            </CardContent>
+          </Card>
+
+          <Card>
             <CardContent className="overflow-x-auto p-0">
               <table className="w-full text-xs">
                 <thead className="border-b bg-muted/40 text-left text-muted-foreground">
@@ -276,62 +523,131 @@ export function AssessmentsView({ user }: { user: SessionUser }) {
                     <th className="px-4 py-2.5">Candidate / Temp ID</th>
                     <th className="px-3 py-2.5">Interview / Template</th>
                     <th className="px-3 py-2.5">Availability Window</th>
-                    <th className="px-3 py-2.5">Duration</th>
+                    <th className="px-3 py-2.5">Duration &amp; Media</th>
                     <th className="px-3 py-2.5">Status / Score</th>
                     <th className="px-4 py-2.5 text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y">
-                  {assignments.length === 0 ? (
-                    <tr><td colSpan={6} className="p-8 text-center text-muted-foreground">No virtual interviews scheduled yet.</td></tr>
+                  {filteredAssignments.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="p-8 text-center text-muted-foreground">
+                        {assignments.length === 0
+                          ? "No virtual interviews scheduled yet. Click Assign Virtual Interview above to invite candidates."
+                          : "No scheduled assessments match your filters."}
+                      </td>
+                    </tr>
                   ) : (
-                    assignments.map((a) => (
-                      <tr key={a.id} className="hover:bg-muted/30">
-                        <td className="px-4 py-2.5">
-                          <p className="font-semibold">{a.candidate?.name}</p>
-                          <p className="font-mono text-[10px] text-muted-foreground">{a.tempLoginId}</p>
-                        </td>
-                        <td className="px-3 py-2.5">
-                          <p className="font-medium">{a.title}</p>
-                          <p className="text-[11px] text-muted-foreground">{a.template.name}</p>
-                        </td>
-                        <td className="px-3 py-2.5 text-[11px]">
-                          <div>{new Date(a.availableFrom).toLocaleString()}</div>
-                          <div className="text-muted-foreground">to {new Date(a.availableUntil).toLocaleString()}</div>
-                        </td>
-                        <td className="px-3 py-2.5">{a.durationMinutes} min</td>
-                        <td className="px-3 py-2.5">
-                          <Badge variant="outline" className="text-[10px]">{a.revokedAt ? "Revoked" : a.status}</Badge>
-                          {a.latestAttempt && (
-                            <div className="mt-1 text-[10px] font-medium">
-                              {a.latestAttempt.finalScore}/{a.totalMarks} ({a.latestAttempt.percentage}%)
+                    filteredAssignments.map((a) => {
+                      const statusLabel = a.revokedAt ? "Revoked" : a.status;
+                      return (
+                        <tr key={a.id} className="hover:bg-muted/30">
+                          <td className="px-4 py-2.5">
+                            <div className="flex items-center gap-2.5">
+                              <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-primary/10 text-[10px] font-bold text-primary">
+                                {(a.candidate?.name || "?").slice(0, 2).toUpperCase()}
+                              </div>
+                              <div>
+                                <p className="font-semibold">{a.candidate?.name || "Unknown"}</p>
+                                <div className="flex items-center gap-1 text-[10px] text-muted-foreground">
+                                  <span className="font-mono">{a.tempLoginId}</span>
+                                  <button
+                                    type="button"
+                                    title="Copy Temp ID"
+                                    onClick={() => {
+                                      navigator.clipboard.writeText(a.tempLoginId);
+                                      toast.success("Temp ID copied");
+                                    }}
+                                    className="hover:text-foreground"
+                                  >
+                                    <Copy className="h-2.5 w-2.5" />
+                                  </button>
+                                  {a.candidate?.email && <span>· {a.candidate.email}</span>}
+                                </div>
+                              </div>
                             </div>
-                          )}
-                        </td>
-                        <td className="px-4 py-2.5 text-right space-x-1">
-                          <Button size="sm" variant="outline" className="h-6 px-2 text-[10px]" title="Regenerate credentials" onClick={async () => {
-                            const r = await jfetch<{ accessUrl: string; tempLoginId: string; tempPassword: string }>("/api/assessments/assignments", {
-                              method: "PUT",
-                              body: JSON.stringify({ id: a.id, action: "regenerate" }),
-                            });
-                            setCredsModal([{ candidateName: a.candidate?.name || "Candidate", ...r }]);
-                            load();
-                          }}><KeyRound className="mr-1 h-3 w-3" /> New Creds</Button>
-                          <Button size="sm" variant="outline" className="h-6 px-2 text-[10px]" onClick={async () => {
-                            await jfetch("/api/assessments/assignments", { method: "PUT", body: JSON.stringify({ id: a.id, action: "extend", extraMinutes: 30 }) });
-                            toast.success("Extended by 30 minutes");
-                            load();
-                          }}>+30m</Button>
-                          {a.status !== "Cancelled" && (
-                            <Button size="sm" variant="ghost" className="h-6 px-2 text-destructive text-[10px]" onClick={async () => {
-                              await jfetch("/api/assessments/assignments", { method: "PUT", body: JSON.stringify({ id: a.id, action: "cancel" }) });
-                              toast.success("Interview cancelled");
-                              load();
-                            }}>Cancel</Button>
-                          )}
-                        </td>
-                      </tr>
-                    ))
+                          </td>
+                          <td className="px-3 py-2.5">
+                            <p className="font-medium">{a.title}</p>
+                            <p className="text-[11px] text-muted-foreground">{a.template.name}</p>
+                          </td>
+                          <td className="px-3 py-2.5 text-[11px]">
+                            <div>{new Date(a.availableFrom).toLocaleString()}</div>
+                            <div className="text-muted-foreground">to {new Date(a.availableUntil).toLocaleString()}</div>
+                          </td>
+                          <td className="px-3 py-2.5">
+                            <div className="font-medium">{a.durationMinutes} min</div>
+                            <div className="mt-0.5 flex items-center gap-1.5 text-[10px] text-muted-foreground">
+                              {a.enableCamera && <Camera className="h-3 w-3 text-emerald-600" />}
+                              {a.enableMicrophone && <Mic className="h-3 w-3 text-emerald-600" />}
+                            </div>
+                          </td>
+                          <td className="px-3 py-2.5">
+                            <Badge variant="outline" className={`text-[10px] ${ASSIGN_STATUS_STYLE[statusLabel] || ""}`}>
+                              {statusLabel}
+                            </Badge>
+                            {a.latestAttempt && (
+                              <div className="mt-1 text-[10px] font-medium">
+                                {a.latestAttempt.finalScore}/{a.totalMarks} ({a.latestAttempt.percentage}%)
+                              </div>
+                            )}
+                          </td>
+                          <td className="px-4 py-2.5 text-right whitespace-nowrap space-x-1">
+                            <Button
+                              size="sm"
+                              variant="default"
+                              className="h-7 px-2 text-[10px]"
+                              title="Issue new credentials & send invite email to candidate"
+                              onClick={() => regenerateCredentials(a, true)}
+                            >
+                              <Mail className="mr-1 h-3 w-3" /> Email Creds
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="h-7 px-2 text-[10px]"
+                              title="Regenerate credentials (show only)"
+                              onClick={() => regenerateCredentials(a, false)}
+                            >
+                              <KeyRound className="mr-1 h-3 w-3" /> New Creds
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="h-7 px-2 text-[10px]"
+                              title="Extend window & active deadline by 30 minutes"
+                              onClick={async () => {
+                                await jfetch("/api/assessments/assignments", {
+                                  method: "PUT",
+                                  body: JSON.stringify({ id: a.id, action: "extend", extraMinutes: 30 }),
+                                });
+                                toast.success("Extended by 30 minutes");
+                                load();
+                              }}
+                            >
+                              +30m
+                            </Button>
+                            {a.status !== "Cancelled" && (
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                className="h-7 px-2 text-[10px] text-destructive"
+                                onClick={async () => {
+                                  await jfetch("/api/assessments/assignments", {
+                                    method: "PUT",
+                                    body: JSON.stringify({ id: a.id, action: "cancel" }),
+                                  });
+                                  toast.success("Interview cancelled");
+                                  load();
+                                }}
+                              >
+                                Cancel
+                              </Button>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })
                   )}
                 </tbody>
               </table>
@@ -341,11 +657,74 @@ export function AssessmentsView({ user }: { user: SessionUser }) {
 
         {/* EVALUATIONS & RESULTS */}
         <TabsContent value="evaluations" className="space-y-3">
-          <div className="flex justify-end">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative w-64">
+                <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
+                <Input
+                  placeholder="Search candidate, ref or template…"
+                  value={evalQ}
+                  onChange={(e) => setEvalQ(e.target.value)}
+                  className="h-8 pl-8 text-xs"
+                />
+              </div>
+              <Select value={evalPassFilter} onValueChange={setEvalPassFilter}>
+                <SelectTrigger className="h-8 w-44 text-xs"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All Result Status</SelectItem>
+                  <SelectItem value="Pending Evaluation">Pending Evaluation</SelectItem>
+                  <SelectItem value="Pass">Pass</SelectItem>
+                  <SelectItem value="Fail">Fail</SelectItem>
+                </SelectContent>
+              </Select>
+              {(evalQ || evalPassFilter !== "all") && (
+                <Button variant="ghost" size="sm" className="h-8 text-xs" onClick={() => { setEvalQ(""); setEvalPassFilter("all"); }}>
+                  <RotateCcw className="mr-1 h-3 w-3" /> Reset
+                </Button>
+              )}
+            </div>
             <a href="/api/assessments/evaluations?format=xls">
               <Button variant="outline" size="sm"><Download className="mr-1.5 h-3.5 w-3.5" /> Export Excel (.xls)</Button>
             </a>
           </div>
+
+          {compareRows.length >= 2 && (
+            <Card className="border-primary/30 bg-primary/5">
+              <CardHeader className="pb-2">
+                <div className="flex items-center justify-between">
+                  <CardTitle className="text-sm">Side-by-Side Candidate Comparison ({compareRows.length})</CardTitle>
+                  <Button size="sm" variant="ghost" className="h-7 text-[11px]" onClick={() => setCompareIds([])}>Clear</Button>
+                </div>
+              </CardHeader>
+              <CardContent className="overflow-x-auto p-0">
+                <table className="w-full text-xs">
+                  <thead className="border-y bg-background/70 text-left text-muted-foreground">
+                    <tr>
+                      <th className="px-4 py-2">Candidate</th>
+                      <th className="px-3 py-2">Objective</th>
+                      <th className="px-3 py-2">Descriptive</th>
+                      <th className="px-3 py-2">Final Score</th>
+                      <th className="px-3 py-2">Time Taken</th>
+                      <th className="px-4 py-2">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y bg-background">
+                    {compareRows.map((c) => (
+                      <tr key={c.id}>
+                        <td className="px-4 py-2 font-semibold">{c.candidate?.name || c.submissionRef}</td>
+                        <td className="px-3 py-2 tabular-nums">{c.objectiveScore}</td>
+                        <td className="px-3 py-2 tabular-nums">{c.descriptiveScore}</td>
+                        <td className="px-3 py-2 font-bold tabular-nums">{c.finalScore}/{c.totalPossibleMarks} ({c.percentage}%)</td>
+                        <td className="px-3 py-2 tabular-nums">{Math.max(1, Math.round(c.timeTakenSeconds / 60))} min</td>
+                        <td className="px-4 py-2"><Badge variant="outline" className={`text-[10px] ${PASS_STYLE[c.passStatus] || ""}`}>{c.passStatus}</Badge></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </CardContent>
+            </Card>
+          )}
+
           <Card>
             <CardContent className="overflow-x-auto p-0">
               <table className="w-full text-xs">
@@ -361,10 +740,10 @@ export function AssessmentsView({ user }: { user: SessionUser }) {
                   </tr>
                 </thead>
                 <tbody className="divide-y">
-                  {attempts.length === 0 ? (
-                    <tr><td colSpan={7} className="p-8 text-center text-muted-foreground">No assessment submissions yet.</td></tr>
+                  {filteredAttempts.length === 0 ? (
+                    <tr><td colSpan={7} className="p-8 text-center text-muted-foreground">No assessment submissions match your filters.</td></tr>
                   ) : (
-                    attempts.map((a) => (
+                    filteredAttempts.map((a) => (
                       <tr key={a.id} className="hover:bg-muted/30">
                         <td className="px-3 py-2.5">
                           <Checkbox
@@ -380,12 +759,12 @@ export function AssessmentsView({ user }: { user: SessionUser }) {
                         <td className="px-3 py-2.5 tabular-nums">{a.objectiveScore} / {a.descriptiveScore} / -{a.negativeMarksTotal}</td>
                         <td className="px-3 py-2.5 font-semibold tabular-nums">{a.finalScore}/{a.totalPossibleMarks} ({a.percentage}%)</td>
                         <td className="px-3 py-2.5">
-                          <Badge variant="outline" className="text-[10px]">{a.passStatus}</Badge>
+                          <Badge variant="outline" className={`text-[10px] ${PASS_STYLE[a.passStatus] || ""}`}>{a.passStatus}</Badge>
                           <div className="text-[10px] text-muted-foreground">{a.evaluationStatus}</div>
                         </td>
                         <td className="px-4 py-2.5 text-right space-x-1">
-                          <Button size="sm" variant="secondary" className="h-6 text-[10px]" onClick={() => setEvalAttempt(a)}>Review / Grade</Button>
-                          <Button size="sm" variant="ghost" className="h-6 px-1.5" title="Print PDF Report" onClick={() => printResultPdf(a)}>
+                          <Button size="sm" variant="secondary" className="h-7 text-[10px]" onClick={() => setEvalAttempt(a)}>Review / Grade</Button>
+                          <Button size="sm" variant="ghost" className="h-7 px-1.5" title="Print PDF Report" onClick={() => printResultPdf(a)}>
                             <Printer className="h-3.5 w-3.5" />
                           </Button>
                         </td>
@@ -399,122 +778,24 @@ export function AssessmentsView({ user }: { user: SessionUser }) {
         </TabsContent>
       </Tabs>
 
-      {/* Assign Virtual Interview Dialog */}
-      <Dialog open={assignOpen} onOpenChange={setAssignOpen}>
-        <DialogContent className="max-h-[90vh] max-w-xl overflow-y-auto">
-          <DialogHeader>
-            <DialogTitle>Schedule &amp; Assign Virtual Interview</DialogTitle>
-            <DialogDescription>Generates unique expiring link, temporary ID, and secure password for each candidate.</DialogDescription>
-          </DialogHeader>
-          <div className="space-y-3 text-xs">
-            <div className="space-y-1"><Label>Interview Title (optional)</Label><Input value={assignForm.title} onChange={(e) => setAssignForm({ ...assignForm, title: e.target.value })} placeholder="Auto-filled from template & job" /></div>
-            <div className="grid grid-cols-2 gap-2">
-              <div className="space-y-1">
-                <Label>Job Position *</Label>
-                <Select value={assignForm.jobId} onValueChange={(v) => setAssignForm({ ...assignForm, jobId: v })}>
-                  <SelectTrigger><SelectValue placeholder="Select position" /></SelectTrigger>
-                  <SelectContent>{jobs.map((j) => <SelectItem key={j.id} value={j.id}>{j.title}</SelectItem>)}</SelectContent>
-                </Select>
-              </div>
-              <div className="space-y-1">
-                <Label>Question Template *</Label>
-                <Select value={assignForm.templateId} onValueChange={(v) => {
-                  const t = templates.find((x) => x.id === v);
-                  setAssignForm({ ...assignForm, templateId: v, durationMinutes: t?.durationMinutes || 45 });
-                }}>
-                  <SelectTrigger><SelectValue placeholder="Select template" /></SelectTrigger>
-                  <SelectContent>{templates.map((t) => <SelectItem key={t.id} value={t.id}>{t.name} ({t.questions.length} Qs)</SelectItem>)}</SelectContent>
-                </Select>
-              </div>
-            </div>
-            <div className="space-y-1">
-              <Label>Candidate(s) * (select one or bulk)</Label>
-              <div className="max-h-36 space-y-1 overflow-y-auto rounded-lg border p-2">
-                {candidates.map((c) => (
-                  <label key={c.id} className="flex items-center gap-2 cursor-pointer">
-                    <Checkbox
-                      checked={assignForm.candidateIds.includes(c.id)}
-                      onCheckedChange={(v) =>
-                        setAssignForm((prev) => ({
-                          ...prev,
-                          candidateIds: v ? [...prev.candidateIds, c.id] : prev.candidateIds.filter((x) => x !== c.id),
-                        }))
-                      }
-                    />
-                    <span>{c.name} <span className="text-muted-foreground">({c.email})</span></span>
-                  </label>
-                ))}
-              </div>
-            </div>
-            <div className="grid grid-cols-2 gap-2">
-              <div className="space-y-1"><Label>Available From</Label><Input type="datetime-local" value={assignForm.availableFrom} onChange={(e) => setAssignForm({ ...assignForm, availableFrom: e.target.value })} /></div>
-              <div className="space-y-1"><Label>Available Until</Label><Input type="datetime-local" value={assignForm.availableUntil} onChange={(e) => setAssignForm({ ...assignForm, availableUntil: e.target.value })} /></div>
-            </div>
-            <div className="grid grid-cols-2 gap-2">
-              <div className="space-y-1"><Label>Test Duration (minutes)</Label><Input type="number" min={5} value={assignForm.durationMinutes} onChange={(e) => setAssignForm({ ...assignForm, durationMinutes: Number(e.target.value) })} /></div>
-              <div className="flex flex-col justify-end gap-1.5">
-                <label className="flex items-center gap-2"><Switch checked={assignForm.enableCamera} onCheckedChange={(v) => setAssignForm({ ...assignForm, enableCamera: v })} /> Camera self-view</label>
-                <label className="flex items-center gap-2"><Switch checked={assignForm.sendEmail} onCheckedChange={(v) => setAssignForm({ ...assignForm, sendEmail: v })} /> Send invite via SMTP</label>
-              </div>
-            </div>
-            <div className="flex justify-end gap-2 pt-2">
-              <Button variant="outline" onClick={() => setAssignOpen(false)}>Cancel</Button>
-              <Button
-                disabled={!assignForm.jobId || !assignForm.templateId || assignForm.candidateIds.length === 0}
-                onClick={async () => {
-                  try {
-                    const res = await jfetch<{ created: typeof credsModal }>("/api/assessments/assignments", {
-                      method: "POST",
-                      body: JSON.stringify(assignForm),
-                    });
-                    setAssignOpen(false);
-                    setCredsModal(res.created);
-                    toast.success(`Assigned ${res.created?.length || 0} interview(s)`);
-                    load();
-                  } catch (err) {
-                    toast.error(err instanceof Error ? err.message : "Failed to assign");
-                  }
-                }}
-              >
-                Generate Credentials &amp; Assign
-              </Button>
-            </div>
-          </div>
-        </DialogContent>
-      </Dialog>
+      {/* IMPROVED SEARCHABLE ASSIGN VIRTUAL INTERVIEW DIALOG */}
+      <AssignVirtualInterviewDialog
+        open={assignOpen}
+        onOpenChange={setAssignOpen}
+        jobs={jobs}
+        templates={templates}
+        initialCandidates={candidates}
+        prefillTemplate={prefillTpl}
+        onAssigned={(created) => {
+          setCredsModal(created);
+          load();
+        }}
+      />
 
-      {/* One-Time Candidate Credentials Modal */}
-      <Dialog open={Boolean(credsModal)} onOpenChange={(o) => !o && setCredsModal(null)}>
-        <DialogContent className="max-w-xl">
-          <DialogHeader>
-            <DialogTitle>Candidate Interview Credentials (Shown Once)</DialogTitle>
-            <DialogDescription>Passwords are bcrypt-hashed in the database and never stored in plain text.</DialogDescription>
-          </DialogHeader>
-          <div className="space-y-3">
-            {credsModal?.map((c) => (
-              <div key={c.tempLoginId} className="space-y-1.5 rounded-lg border bg-muted/30 p-3 text-xs">
-                <div className="flex items-center justify-between">
-                  <span className="font-semibold">{c.candidateName}</span>
-                  {c.emailStatus && <Badge variant="outline" className="text-[10px]">Email: {c.emailStatus}</Badge>}
-                </div>
-                <div className="font-mono text-[11px] space-y-1">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="truncate">Link: {c.accessUrl}</span>
-                    <div className="flex shrink-0 gap-1">
-                      <Button size="sm" variant="outline" className="h-6 px-1.5" onClick={() => { navigator.clipboard.writeText(c.accessUrl); toast.success("Link copied"); }}><Copy className="h-3 w-3" /></Button>
-                      <a href={c.accessUrl} target="_blank" rel="noreferrer"><Button size="sm" variant="outline" className="h-6 px-1.5"><ExternalLink className="h-3 w-3" /></Button></a>
-                    </div>
-                  </div>
-                  <div>Temp ID: <strong>{c.tempLoginId}</strong></div>
-                  <div>Temp Password: <strong>{c.tempPassword}</strong></div>
-                </div>
-              </div>
-            ))}
-          </div>
-        </DialogContent>
-      </Dialog>
+      {/* IMPROVED CREDENTIALS & EMAIL STATUS MODAL */}
+      <CredentialsRevealDialog items={credsModal} onClose={() => setCredsModal(null)} />
 
-      {/* Evaluate Attempt Dialog */}
+      {/* EVALUATE ATTEMPT DIALOG */}
       <Dialog open={Boolean(evalAttempt)} onOpenChange={(o) => !o && setEvalAttempt(null)}>
         <DialogContent className="max-h-[92vh] max-w-3xl overflow-y-auto">
           <DialogHeader>

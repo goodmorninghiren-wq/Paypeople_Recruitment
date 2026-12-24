@@ -138,8 +138,13 @@ export async function sendOrLogEmail(params: {
   toEmail: string;
   subject: string;
   body: string;
+  html?: string;
+  logBody?: string;
   templateKey?: string;
 }): Promise<{ id: string; status: string; message: string }> {
+  const htmlContent = params.html || params.body.replace(/\n/g, "<br/>");
+  const safeLoggedBody = params.logBody ?? params.body;
+
   // 1. Try real SMTP first if enabled & configured
   const smtp = await getSmtpConfig(params.organizationId);
   if (smtp?.enabled && smtp.settings.smtpHost && smtp.settings.email && smtp.password) {
@@ -150,7 +155,7 @@ export async function sendOrLogEmail(params: {
         to: params.toEmail,
         subject: params.subject,
         text: params.body,
-        html: params.body.replace(/\n/g, "<br/>"),
+        html: htmlContent,
       });
       const log = await db.emailLog.create({
         data: {
@@ -158,7 +163,7 @@ export async function sendOrLogEmail(params: {
           candidateId: params.candidateId ?? null,
           toEmail: params.toEmail,
           subject: params.subject,
-          body: params.body,
+          body: safeLoggedBody,
           templateKey: params.templateKey ?? "",
           status: "Sent",
           provider: "smtp",
@@ -178,7 +183,7 @@ export async function sendOrLogEmail(params: {
           candidateId: params.candidateId ?? null,
           toEmail: params.toEmail,
           subject: params.subject,
-          body: params.body,
+          body: safeLoggedBody,
           templateKey: params.templateKey ?? "",
           status: "Failed",
           provider: "smtp",
@@ -203,7 +208,7 @@ export async function sendOrLogEmail(params: {
         "MIME-Version: 1.0",
         "Content-Type: text/html; charset=utf-8",
         "",
-        params.body.replace(/\n/g, "<br/>"),
+        htmlContent,
       ].join("\r\n");
       const encoded = Buffer.from(rawMime)
         .toString("base64")
@@ -227,7 +232,7 @@ export async function sendOrLogEmail(params: {
             candidateId: params.candidateId ?? null,
             toEmail: params.toEmail,
             subject: params.subject,
-            body: params.body,
+            body: safeLoggedBody,
             templateKey: params.templateKey ?? "",
             status: "Sent",
             provider: "gmail",
@@ -248,7 +253,7 @@ export async function sendOrLogEmail(params: {
       candidateId: params.candidateId ?? null,
       toEmail: params.toEmail,
       subject: params.subject,
-      body: params.body,
+      body: safeLoggedBody,
       templateKey: params.templateKey ?? "",
       status: "Queued",
       provider: "smtp",

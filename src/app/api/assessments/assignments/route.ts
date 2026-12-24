@@ -3,6 +3,81 @@ import { generateCandidateCredentials, hashTempPassword } from "@/lib/assessment
 import { sendOrLogEmail } from "@/lib/email";
 import { auditLog, handle, json, readJson, requireAuth, requirePermission, str, num, ApiError } from "@/lib/api";
 
+function escapeHtml(s: string): string {
+  return s.replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch] || ch));
+}
+
+function buildAssessmentEmailContent(params: {
+  orgName: string;
+  candidateName: string;
+  jobTitle: string;
+  title: string;
+  accessUrl: string;
+  tempLoginId: string;
+  tempPassword: string;
+  availableFrom: Date;
+  availableUntil: Date;
+  timezone: string;
+  durationMinutes: number;
+  customNote?: string;
+}) {
+  const winStr = `${params.availableFrom.toLocaleString("en-IN", { timeZone: params.timezone })} to ${params.availableUntil.toLocaleString("en-IN", { timeZone: params.timezone })} (${params.timezone})`;
+  const noteBlock = params.customNote?.trim() ? `\nMessage from recruiter:\n${params.customNote.trim()}\n` : "";
+
+  const body = `Hi ${params.candidateName},
+
+You have been invited to complete your virtual interview assessment for ${params.jobTitle} at ${params.orgName}.
+${noteBlock}
+Assessment: ${params.title}
+Assessment Portal Link: ${params.accessUrl}
+Temporary Login ID: ${params.tempLoginId}
+Temporary Password: ${params.tempPassword}
+Availability Window: ${winStr}
+Test Duration: ${params.durationMinutes} minutes
+
+Please log in within the availability window above. Once you click "Start Interview", the ${params.durationMinutes}-minute timer starts automatically. Do not share these credentials.
+
+Best regards,
+${params.orgName} Recruitment Team`;
+
+  const logBody = `Virtual interview invitation sent to ${params.candidateName} (${params.title}).
+Assessment Portal Link: [redacted]
+Temporary Login ID: ${params.tempLoginId}
+Temporary Password: [REDACTED — never logged in email history]
+Window: ${winStr} | Duration: ${params.durationMinutes} min`;
+
+  const html = `
+  <div style="font-family:system-ui,-apple-system,Segoe UI,sans-serif;max-width:600px;margin:0 auto;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden;background:#ffffff">
+    <div style="background:#001f5b;color:#ffffff;padding:20px 24px">
+      <div style="font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:#7dd3fc">${escapeHtml(params.orgName)} · Virtual Assessment</div>
+      <h2 style="margin:6px 0 0;font-size:20px">${escapeHtml(params.title)}</h2>
+    </div>
+    <div style="padding:24px;color:#1e293b;font-size:14px;line-height:1.6">
+      <p style="margin-top:0">Hi <strong>${escapeHtml(params.candidateName)}</strong>,</p>
+      <p>You are invited to complete your virtual interview assessment for <strong>${escapeHtml(params.jobTitle)}</strong>.</p>
+      ${params.customNote?.trim() ? `<div style="background:#f8fafc;border-left:3px solid #06a2f5;padding:10px 14px;margin:14px 0;color:#334155">${escapeHtml(params.customNote.trim()).replace(/\n/g, "<br/>")}</div>` : ""}
+      <div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:10px;padding:16px;margin:18px 0">
+        <div style="font-size:12px;color:#64748b;margin-bottom:8px;text-transform:uppercase;font-weight:600">Your Assessment Login Credentials</div>
+        <table style="width:100%;font-size:13px;border-collapse:collapse">
+          <tr><td style="padding:4px 10px 4px 0;color:#475569;width:150px"><strong>Temporary ID:</strong></td><td style="font-family:monospace;font-weight:700;color:#0f172a">${escapeHtml(params.tempLoginId)}</td></tr>
+          <tr><td style="padding:4px 10px 4px 0;color:#475569"><strong>Temporary Password:</strong></td><td style="font-family:monospace;font-weight:700;color:#0f172a">${escapeHtml(params.tempPassword)}</td></tr>
+          <tr><td style="padding:4px 10px 4px 0;color:#475569"><strong>Available Window:</strong></td><td>${escapeHtml(winStr)}</td></tr>
+          <tr><td style="padding:4px 10px 4px 0;color:#475569"><strong>Duration:</strong></td><td>${params.durationMinutes} minutes</td></tr>
+        </table>
+      </div>
+      <div style="text-align:center;margin:22px 0">
+        <a href="${escapeHtml(params.accessUrl)}" style="display:inline-block;background:#06a2f5;color:#ffffff;text-decoration:none;font-weight:600;padding:12px 24px;border-radius:8px;font-size:14px">Open Assessment Portal &rarr;</a>
+      </div>
+      <p style="font-size:12px;color:#64748b;margin-bottom:0">
+        Direct link: <a href="${escapeHtml(params.accessUrl)}" style="color:#0284c7;word-break:break-all">${escapeHtml(params.accessUrl)}</a><br/>
+        Do not share these credentials. Your ${params.durationMinutes}-minute timer starts only after clicking Start Interview.
+      </p>
+    </div>
+  </div>`;
+
+  return { body, logBody, html };
+}
+
 export const GET = async (req: Request) =>
   handle(async () => {
     const user = await requireAuth(req);
@@ -93,15 +168,25 @@ export const POST = async (req: Request) =>
     }
 
     const origin = new URL(req.url).origin;
+    const timezone = str(body.timezone) || "Asia/Kolkata";
+    const customSubject = str(body.customSubject).trim();
+    const customMessage = str(body.customMessage).trim();
+
     let seq = await db.virtualInterviewAssignment.count({ where: { organizationId: user.organizationId } });
     const created: {
       id: string;
       candidateName: string;
       candidateEmail: string;
+      jobTitle: string;
+      title: string;
+      availableFrom: string;
+      availableUntil: string;
+      durationMinutes: number;
       accessUrl: string;
       tempLoginId: string;
       tempPassword: string;
       emailStatus?: string;
+      emailMessage?: string;
     }[] = [];
 
     for (const cid of candidateIds) {
@@ -122,7 +207,7 @@ export const POST = async (req: Request) =>
           scheduledDate: str(body.scheduledDate) || availableFrom.toISOString().slice(0, 10),
           availableFrom,
           availableUntil,
-          timezone: str(body.timezone) || "Asia/Kolkata",
+          timezone,
           durationMinutes: Math.max(5, num(body.durationMinutes, tpl.durationMinutes)),
           totalMarks: tpl.totalMarks,
           passingMarks: body.passingMarks !== undefined && body.passingMarks !== "" ? num(body.passingMarks, 0) : tpl.passingMarks,
@@ -145,27 +230,54 @@ export const POST = async (req: Request) =>
 
       const accessUrl = `${origin}/assessment/access/${creds.accessToken}`;
       let emailStatus: string | undefined;
+      let emailMessage: string | undefined;
 
       if (body.sendEmail && cand.email) {
+        const msg = buildAssessmentEmailContent({
+          orgName: user.organizationName,
+          candidateName: cand.name,
+          jobTitle: job.title,
+          title,
+          accessUrl,
+          tempLoginId: creds.tempLoginId,
+          tempPassword: creds.tempPassword,
+          availableFrom,
+          availableUntil,
+          timezone,
+          durationMinutes: assignment.durationMinutes,
+          customNote: customMessage,
+        });
         const res = await sendOrLogEmail({
           organizationId: user.organizationId,
           candidateId: cand.id,
           toEmail: cand.email,
-          subject: `Virtual Interview Assessment — ${title}`,
-          body: `Hi ${cand.name},\n\nYou have been invited to complete your virtual interview assessment for ${job.title}.\n\nInterview Link: ${accessUrl}\nTemporary ID: ${creds.tempLoginId}\nTemporary Password: ${creds.tempPassword}\nAvailable Window: ${availableFrom.toLocaleString()} to ${availableUntil.toLocaleString()} (${str(body.timezone) || "Asia/Kolkata"})\nDuration: ${assignment.durationMinutes} minutes\n\nNote: Do not share these credentials. The link expires after the window above.\n\nRegards,\n${user.organizationName}`,
+          subject: customSubject || `Virtual Interview Assessment — ${title}`,
+          body: msg.body,
+          html: msg.html,
+          logBody: msg.logBody,
           templateKey: "virtual_interview_invite",
         });
         emailStatus = res.status;
+        emailMessage = res.message;
+      } else if (body.sendEmail && !cand.email) {
+        emailStatus = "Skipped";
+        emailMessage = "Candidate has no email address on file.";
       }
 
       created.push({
         id: assignment.id,
         candidateName: cand.name,
         candidateEmail: cand.email,
+        jobTitle: job.title,
+        title,
+        availableFrom: availableFrom.toISOString(),
+        availableUntil: availableUntil.toISOString(),
+        durationMinutes: assignment.durationMinutes,
         accessUrl,
         tempLoginId: creds.tempLoginId,
         tempPassword: creds.tempPassword,
         emailStatus,
+        emailMessage,
       });
 
       await auditLog({
@@ -175,7 +287,7 @@ export const POST = async (req: Request) =>
         action: "assign_virtual_interview",
         entityType: "virtual_interview",
         entityId: assignment.id,
-        details: { candidateId: cand.id, tempLoginId: creds.tempLoginId, templateId: tpl.id },
+        details: { candidateId: cand.id, tempLoginId: creds.tempLoginId, templateId: tpl.id, emailStatus: emailStatus || "None" },
       });
     }
 
@@ -203,6 +315,46 @@ export const PUT = async (req: Request) =>
       return json({ ok: true, message: "Credentials revoked" });
     }
 
+    // Send invite using freshly revealed one-time credentials currently in client memory
+    if (action === "send_invite") {
+      const accessUrl = str(body.accessUrl).trim();
+      const tempPassword = str(body.tempPassword).trim();
+      if (!accessUrl || !tempPassword) {
+        throw new ApiError(400, "Credentials missing — use Regenerate & Email to issue new credentials.");
+      }
+      const [cand, job] = await Promise.all([
+        db.candidate.findFirst({ where: { id: existing.candidateId, organizationId: user.organizationId } }),
+        db.job.findFirst({ where: { id: existing.jobId, organizationId: user.organizationId } }),
+      ]);
+      if (!cand?.email) throw new ApiError(400, "Candidate does not have an email address.");
+
+      const msg = buildAssessmentEmailContent({
+        orgName: user.organizationName,
+        candidateName: cand.name,
+        jobTitle: job?.title || "Position",
+        title: existing.title,
+        accessUrl,
+        tempLoginId: existing.tempLoginId,
+        tempPassword,
+        availableFrom: existing.availableFrom,
+        availableUntil: existing.availableUntil,
+        timezone: existing.timezone,
+        durationMinutes: existing.durationMinutes,
+        customNote: str(body.customMessage).trim(),
+      });
+      const res = await sendOrLogEmail({
+        organizationId: user.organizationId,
+        candidateId: cand.id,
+        toEmail: cand.email,
+        subject: str(body.customSubject).trim() || `Virtual Interview Assessment — ${existing.title}`,
+        body: msg.body,
+        html: msg.html,
+        logBody: msg.logBody,
+        templateKey: "virtual_interview_invite",
+      });
+      return json({ ok: res.status === "Sent", emailStatus: res.status, emailMessage: res.message });
+    }
+
     if (action === "regenerate") {
       const origin = new URL(req.url).origin;
       const creds = generateCandidateCredentials(Math.floor(100000 + Math.random() * 899999));
@@ -217,12 +369,61 @@ export const PUT = async (req: Request) =>
           status: existing.status === "Cancelled" ? "Upcoming" : existing.status,
         },
       });
+      const accessUrl = `${origin}/assessment/access/${creds.accessToken}`;
+      const [cand, job] = await Promise.all([
+        db.candidate.findFirst({ where: { id: existing.candidateId, organizationId: user.organizationId } }),
+        db.job.findFirst({ where: { id: existing.jobId, organizationId: user.organizationId } }),
+      ]);
+
+      let emailStatus: string | undefined;
+      let emailMessage: string | undefined;
+      if (body.sendEmail && cand?.email) {
+        const msg = buildAssessmentEmailContent({
+          orgName: user.organizationName,
+          candidateName: cand.name,
+          jobTitle: job?.title || "Position",
+          title: existing.title,
+          accessUrl,
+          tempLoginId: creds.tempLoginId,
+          tempPassword: creds.tempPassword,
+          availableFrom: existing.availableFrom,
+          availableUntil: existing.availableUntil,
+          timezone: existing.timezone,
+          durationMinutes: existing.durationMinutes,
+        });
+        const res = await sendOrLogEmail({
+          organizationId: user.organizationId,
+          candidateId: cand.id,
+          toEmail: cand.email,
+          subject: `Updated Virtual Interview Credentials — ${existing.title}`,
+          body: msg.body,
+          html: msg.html,
+          logBody: msg.logBody,
+          templateKey: "virtual_interview_invite",
+        });
+        emailStatus = res.status;
+        emailMessage = res.message;
+      } else if (body.sendEmail && !cand?.email) {
+        emailStatus = "Skipped";
+        emailMessage = "Candidate has no email address on file.";
+      }
+
       await auditLog({ organizationId: user.organizationId, userId: user.id, userName: user.name, action: "regenerate_interview_credentials", entityType: "virtual_interview", entityId: id });
       return json({
         ok: true,
-        accessUrl: `${origin}/assessment/access/${creds.accessToken}`,
+        id: existing.id,
+        candidateName: cand?.name || "Candidate",
+        candidateEmail: cand?.email || "",
+        jobTitle: job?.title || "",
+        title: existing.title,
+        availableFrom: existing.availableFrom.toISOString(),
+        availableUntil: existing.availableUntil.toISOString(),
+        durationMinutes: existing.durationMinutes,
+        accessUrl,
         tempLoginId: creds.tempLoginId,
         tempPassword: creds.tempPassword,
+        emailStatus,
+        emailMessage,
       });
     }
 
