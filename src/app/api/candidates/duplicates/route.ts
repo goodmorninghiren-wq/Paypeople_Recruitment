@@ -1,5 +1,6 @@
 import { db } from "@/lib/db";
 import { auditLog, handle, json, readJson, recordActivity, requireAuth, requirePermission, str, ApiError } from "@/lib/api";
+import { invalidateOrgCache } from "@/lib/cache";
 
 export const GET = async (req: Request) =>
   handle(async () => {
@@ -97,6 +98,6 @@ export const POST = async (req: Request) =>
       entityId: primary.id,
       details: { mergedId: dup.id },
     });
-
+    invalidateOrgCache(user.organizationId);
     return json({ ok: true, primaryId: primary.id });
   });

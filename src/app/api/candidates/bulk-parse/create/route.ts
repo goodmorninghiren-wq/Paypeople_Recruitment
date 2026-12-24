@@ -1,5 +1,6 @@
 import { db } from "@/lib/db";
 import { handle, json, readJson, recordActivity, requirePermission, str, ApiError } from "@/lib/api";
+import { invalidateOrgCache } from "@/lib/cache";
 
 export const POST = async (req: Request) =>
   handle(async () => {
@@ -60,6 +61,6 @@ export const POST = async (req: Request) =>
       description: job.fileName,
       actorName: user.name,
     });
-
+    invalidateOrgCache(user.organizationId);
     return json({ ok: true, candidateId: candidate.id, name: candidate.name }, 201);
   });

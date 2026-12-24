@@ -229,7 +229,15 @@ export async function cacheInvalidatePrefix(prefix: string): Promise<number> {
   return removed;
 }
 
-export type CacheDomain = "dashboard" | "reports" | "meta" | "jobs" | "candidates" | "applications" | "pipeline_stages";
+export type CacheDomain =
+  | "dashboard"
+  | "reports"
+  | "meta"
+  | "jobs"
+  | "candidates"
+  | "candidate_detail"
+  | "applications"
+  | "pipeline_stages";
 
 /** Convenient org-scoped invalidation called after mutations (candidates, jobs, applications, interviews, offers, joining). */
 export function invalidateOrgCache(organizationId: string, domains?: CacheDomain[]): void {

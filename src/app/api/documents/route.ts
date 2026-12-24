@@ -1,6 +1,7 @@
 import { db } from "@/lib/db";
 import { getStorage } from "@/lib/storage";
 import { handle, json, recordActivity, requireAuth, requirePermission, ApiError } from "@/lib/api";
+import { invalidateOrgCache } from "@/lib/cache";
 
 const ALLOWED_EXTS = new Set(["pdf", "doc", "docx", "png", "jpg", "jpeg", "webp", "txt"]);
 const MAX_BYTES = 10 * 1024 * 1024;
@@ -79,5 +80,6 @@ export const POST = async (req: Request) =>
       description: file.name,
       actorName: user.name,
     });
+    invalidateOrgCache(user.organizationId);
     return json(doc, 201);
   });

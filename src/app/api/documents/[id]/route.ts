@@ -1,6 +1,7 @@
 import { db } from "@/lib/db";
 import { getStorage } from "@/lib/storage";
 import { handle, json, readJson, recordActivity, requirePermission, str, ApiError } from "@/lib/api";
+import { invalidateOrgCache } from "@/lib/cache";
 
 export const PUT = async (req: Request, ctx: { params: Promise<{ id: string }> }) =>
   handle(async () => {
@@ -28,6 +29,7 @@ export const PUT = async (req: Request, ctx: { params: Promise<{ id: string }> }
       description: existing.fileName,
       actorName: user.name,
     });
+    invalidateOrgCache(user.organizationId);
     return json(updated);
   });
 
@@ -39,5 +41,6 @@ export const DELETE = async (req: Request, ctx: { params: Promise<{ id: string }
     if (!existing) throw new ApiError(404, "Document not found");
     await getStorage().delete(existing.storageKey);
     await db.candidateDocument.delete({ where: { id } });
+    invalidateOrgCache(user.organizationId);
     return json({ ok: true });
   });

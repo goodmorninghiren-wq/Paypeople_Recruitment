@@ -1,6 +1,7 @@
 import { db } from "@/lib/db";
 import { parseCsv, buildCsv } from "@/lib/export";
 import { handle, json, requirePermission, ApiError } from "@/lib/api";
+import { invalidateOrgCache } from "@/lib/cache";
 
 export const GET = async () => {
   const headers = [
@@ -98,5 +99,6 @@ export const POST = async (req: Request) =>
       imported++;
     }
 
+    invalidateOrgCache(user.organizationId);
     return json({ imported, skippedDuplicates: skipped, errors });
   });

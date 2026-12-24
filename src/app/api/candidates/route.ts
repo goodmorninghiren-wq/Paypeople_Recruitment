@@ -1,7 +1,30 @@
 import { db } from "@/lib/db";
 import { auditLog, handle, json, readJson, recordActivity, requireAuth, requirePermission, str, ApiError } from "@/lib/api";
-import { cachedJsonResponse, invalidateOrgCache } from "@/lib/cache";
+import { cacheGet, cacheSet, cachedJsonResponse, invalidateOrgCache } from "@/lib/cache";
 import { emitWebhookEvent } from "@/lib/webhooks";
+
+const CANDIDATE_LIST_SELECT = {
+  id: true,
+  candidateCode: true,
+  name: true,
+  email: true,
+  phone: true,
+  location: true,
+  currentOrg: true,
+  currentDesignation: true,
+  totalExperience: true,
+  experience: true,
+  skills: true,
+  source: true,
+  resumeName: true,
+  resumeParseStatus: true,
+  appliedAt: true,
+  createdAt: true,
+  updatedAt: true,
+  assignedRecruiterId: true,
+  assignedRecruiter: { select: { id: true, name: true } },
+  _count: { select: { applications: true, documents: true } },
+} as const;
 
 export const GET = async (req: Request) =>
   handle(async () => {
@@ -18,7 +41,7 @@ export const GET = async (req: Request) =>
 
     const cacheKey = `org:${user.organizationId}:candidates:${paginate ? 1 : 0}|${page}|${pageSize}|${source}|${recruiterId}|${location}|${hasResume}|${q}`;
 
-    return cachedJsonResponse(cacheKey, 20, async () => {
+    return cachedJsonResponse(cacheKey, 30, async () => {
       const where: Record<string, unknown> = {
         organizationId: user.organizationId,
         ...(source ? { source } : {}),
@@ -42,35 +65,41 @@ export const GET = async (req: Request) =>
       if (!paginate) {
         return db.candidate.findMany({
           where,
-          include: {
-            assignedRecruiter: { select: { id: true, name: true } },
-            _count: { select: { applications: true, documents: true } },
-          },
+          select: CANDIDATE_LIST_SELECT,
           orderBy: { createdAt: "desc" },
           skip: (page - 1) * pageSize,
           take: pageSize,
         });
       }
 
+      // Cache org-wide distinct location dropdown separately for 120s instead of rescanning on every search/page change
+      const locCacheKey = `org:${user.organizationId}:meta:cand_locations`;
+      const cachedLocs = await cacheGet<string[]>(locCacheKey);
+
       const [items, total, locRows] = await Promise.all([
         db.candidate.findMany({
           where,
-          include: {
-            assignedRecruiter: { select: { id: true, name: true } },
-            _count: { select: { applications: true, documents: true } },
-          },
+          select: CANDIDATE_LIST_SELECT,
           orderBy: { createdAt: "desc" },
           skip: (page - 1) * pageSize,
           take: pageSize,
         }),
         db.candidate.count({ where }),
-        db.candidate.findMany({
-          where: { organizationId: user.organizationId, location: { not: "" } },
-          select: { location: true },
-          distinct: ["location"],
-          take: 100,
-        }),
+        cachedLocs.hit
+          ? Promise.resolve(null)
+          : db.candidate.findMany({
+              where: { organizationId: user.organizationId, location: { not: "" } },
+              select: { location: true },
+              distinct: ["location"],
+              take: 100,
+            }),
       ]);
+
+      let locations = cachedLocs.value ?? [];
+      if (locRows) {
+        locations = locRows.map((r) => r.location).filter(Boolean).sort();
+        void cacheSet(locCacheKey, locations, 120);
+      }
 
       return {
         items,
@@ -78,7 +107,7 @@ export const GET = async (req: Request) =>
         page,
         pageSize,
         totalPages: Math.max(1, Math.ceil(total / pageSize)),
-        locations: locRows.map((r) => r.location).filter(Boolean).sort(),
+        locations,
       };
     });
   });
@@ -90,16 +119,18 @@ export const POST = async (req: Request) =>
     const name = str(body.name).trim();
     if (!name) throw new ApiError(400, "Candidate name is required");
 
-    const lastCandidates = await db.candidate.findMany({
-      where: { organizationId: user.organizationId },
-      select: { candidateCode: true },
-    });
-    const maxNum = lastCandidates.reduce((mx, r) => {
-      const m = (r.candidateCode || "").match(/(\d+)$/);
-      const n = m ? Number(m[1]) : 0;
-      return n > mx ? n : mx;
-    }, 0);
-    const candidateCode = `CND-${String(maxNum + 1).padStart(4, "0")}`;
+    // O(1) candidateCode generation instead of full-table scan
+    const [latest, totalCount] = await Promise.all([
+      db.candidate.findFirst({
+        where: { organizationId: user.organizationId },
+        orderBy: { createdAt: "desc" },
+        select: { candidateCode: true },
+      }),
+      db.candidate.count({ where: { organizationId: user.organizationId } }),
+    ]);
+    const latestMatch = (latest?.candidateCode || "").match(/(\d+)$/);
+    const nextNum = Math.max(totalCount + 1, (latestMatch ? Number(latestMatch[1]) : 0) + 1);
+    const candidateCode = `CND-${String(nextNum).padStart(4, "0")}`;
     const totalExp = str(body.totalExperience).trim() || str(body.experience).trim();
 
     const candidate = await db.candidate.create({
@@ -138,25 +169,27 @@ export const POST = async (req: Request) =>
         privacyConsent: body.privacyConsent !== false,
         consentAt: new Date(),
       },
-      include: { assignedRecruiter: { select: { id: true, name: true } }, _count: { select: { applications: true, documents: true } } },
+      select: CANDIDATE_LIST_SELECT,
     });
 
-    await recordActivity({
-      organizationId: user.organizationId,
-      candidateId: candidate.id,
-      type: "created",
-      title: "Candidate profile created",
-      description: `Added via ${candidate.source}`,
-      actorName: user.name,
-    });
-    await auditLog({
-      organizationId: user.organizationId,
-      userId: user.id,
-      userName: user.name,
-      action: "create_candidate",
-      entityType: "candidate",
-      entityId: candidate.id,
-    });
+    await Promise.all([
+      recordActivity({
+        organizationId: user.organizationId,
+        candidateId: candidate.id,
+        type: "created",
+        title: "Candidate profile created",
+        description: `Added via ${candidate.source}`,
+        actorName: user.name,
+      }),
+      auditLog({
+        organizationId: user.organizationId,
+        userId: user.id,
+        userName: user.name,
+        action: "create_candidate",
+        entityType: "candidate",
+        entityId: candidate.id,
+      }),
+    ]);
     void emitWebhookEvent({
       organizationId: user.organizationId,
       eventName: "candidate.created",
@@ -164,6 +197,6 @@ export const POST = async (req: Request) =>
       resourceId: candidate.id,
       data: { candidateCode: candidate.candidateCode, name: candidate.name, source: candidate.source },
     });
-    invalidateOrgCache(user.organizationId, ["dashboard", "reports"]);
+    invalidateOrgCache(user.organizationId);
     return json(candidate, 201);
   });

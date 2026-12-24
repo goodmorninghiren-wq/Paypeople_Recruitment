@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowLeft,
   Check,
@@ -62,19 +63,15 @@ const EMPTY_CAND = {
 };
 
 export function CandidatesView({ onNavigate, quickCreate }: { onNavigate: (nav: NavState) => void; quickCreate?: boolean }) {
-  const [candidates, setCandidates] = useState<Candidate[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const queryClient = useQueryClient();
   const [q, setQ] = useState("");
+  const [debouncedQ, setDebouncedQ] = useState("");
   const [source, setSource] = useState("all");
   const [locationFilter, setLocationFilter] = useState("all");
   const [expFilter, setExpFilter] = useState("all");
   const [resumeFilter, setResumeFilter] = useState("all");
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(50);
-  const [total, setTotal] = useState(0);
-  const [totalPages, setTotalPages] = useState(1);
-  const [serverLocations, setServerLocations] = useState<string[]>([]);
   const [addOpen, setAddOpen] = useState(Boolean(quickCreate));
   const [bulkOpen, setBulkOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
@@ -85,35 +82,54 @@ export function CandidatesView({ onNavigate, quickCreate }: { onNavigate: (nav: 
   const [parsing, setParsing] = useState(false);
   const [saving, setSaving] = useState(false);
 
-  async function load(targetPage = page, targetSize = pageSize) {
-    setLoading(true);
-    setLoadError(null);
-    try {
-      const res = await apiClient.listCandidatesPage({
-        q: q.trim() || undefined,
-        source: source === "all" ? undefined : source,
-        location: locationFilter === "all" ? undefined : locationFilter,
-        hasResume: resumeFilter === "all" ? undefined : resumeFilter,
-        page: targetPage,
-        pageSize: targetSize,
-      });
-      setCandidates(res.items);
-      setTotal(res.total);
-      setTotalPages(res.totalPages);
-      setServerLocations(res.locations);
-    } catch (err) {
-      setLoadError(err instanceof Error ? err.message : "Failed to load candidates");
-    } finally {
-      setLoading(false);
-    }
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedQ(q.trim()), q ? 250 : 0);
+    return () => clearTimeout(t);
+  }, [q]);
+
+  const queryParams = {
+    q: debouncedQ || undefined,
+    source: source === "all" ? undefined : source,
+    location: locationFilter === "all" ? undefined : locationFilter,
+    hasResume: resumeFilter === "all" ? undefined : resumeFilter,
+    page,
+    pageSize,
+  };
+
+  const {
+    data,
+    isLoading,
+    isError,
+    error,
+    refetch,
+  } = useQuery({
+    queryKey: ["candidates", queryParams],
+    queryFn: () => apiClient.listCandidatesPage(queryParams),
+    placeholderData: keepPreviousData,
+    staleTime: 2 * 60_000,
+    gcTime: 15 * 60_000,
+  });
+
+  const candidates = data?.items ?? [];
+  const total = data?.total ?? 0;
+  const totalPages = data?.totalPages ?? 1;
+  const serverLocations = data?.locations ?? [];
+  const loading = isLoading && !data;
+  const loadError = isError ? (error instanceof Error ? error.message : "Failed to load candidates") : null;
+
+  function refreshCandidates(force = false) {
+    queryClient.invalidateQueries({ queryKey: ["candidates"] });
+    queryClient.invalidateQueries({ queryKey: ["dashboard"] });
+    if (force) void refetch();
   }
 
-  useEffect(() => {
-    const t = setTimeout(() => {
-      load(page, pageSize);
-    }, q ? 250 : 0);
-    return () => clearTimeout(t);
-  }, [q, source, locationFilter, resumeFilter, page, pageSize]);
+  function prefetchCandidate(id: string) {
+    void queryClient.prefetchQuery({
+      queryKey: ["candidate-detail", id],
+      queryFn: () => apiClient.getCandidate(id),
+      staleTime: 60_000,
+    });
+  }
 
   async function handleResumeParse(file?: File) {
     if (!file) return;
@@ -150,7 +166,7 @@ export function CandidatesView({ onNavigate, quickCreate }: { onNavigate: (nav: 
       toast.success("Candidate saved");
       setAddOpen(false);
       setForm(EMPTY_CAND);
-      load();
+      refreshCandidates(true);
       onNavigate({ view: "candidate-detail", candidateId: c.id });
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Failed to save candidate");
@@ -202,6 +218,9 @@ export function CandidatesView({ onNavigate, quickCreate }: { onNavigate: (nav: 
         description={`${total.toLocaleString()} total candidates · Server-paginated · AI resume parsing, bulk import & merge.`}
         actions={
           <>
+            <Button variant="outline" size="sm" onClick={() => refetch()} title="Refresh candidate list">
+              <RefreshCw className="mr-1.5 h-3.5 w-3.5" /> Refresh
+            </Button>
             <Button variant="outline" size="sm" onClick={openDuplicates}><GitMerge className="mr-1.5 h-3.5 w-3.5" /> Duplicates</Button>
             <Button variant="outline" size="sm" onClick={() => setImportOpen(true)}><FileSpreadsheet className="mr-1.5 h-3.5 w-3.5" /> CSV Import</Button>
             <Button variant="outline" size="sm" onClick={openBulk}><FileUp className="mr-1.5 h-3.5 w-3.5" /> Bulk Resumes</Button>
@@ -252,7 +271,7 @@ export function CandidatesView({ onNavigate, quickCreate }: { onNavigate: (nav: 
       {loading && candidates.length === 0 ? (
         <TableSkeleton rows={8} cols={7} />
       ) : loadError && candidates.length === 0 ? (
-        <ErrorState title="Could not load candidates" message={loadError} onRetry={() => load(page, pageSize)} />
+        <ErrorState title="Could not load candidates" message={loadError} onRetry={() => refetch()} />
       ) : filtered.length === 0 ? (
         <EmptyState
           icon={Search}
@@ -280,6 +299,8 @@ export function CandidatesView({ onNavigate, quickCreate }: { onNavigate: (nav: 
                   <tr
                     key={c.id}
                     tabIndex={0}
+                    onMouseEnter={() => prefetchCandidate(c.id)}
+                    onFocus={() => prefetchCandidate(c.id)}
                     onClick={() => onNavigate({ view: "candidate-detail", candidateId: c.id })}
                     onKeyDown={(e) => e.key === "Enter" && onNavigate({ view: "candidate-detail", candidateId: c.id })}
                     className="cursor-pointer transition-colors hover:bg-muted/40 focus-visible:bg-muted/50 focus-visible:outline-none"
@@ -427,7 +448,7 @@ export function CandidatesView({ onNavigate, quickCreate }: { onNavigate: (nav: 
                               const res = await apiClient.createCandidateFromParseJob(pj.id);
                               toast.success(`Created candidate: ${res.name || "Added"}`);
                               setParseJobs(await apiClient.listParseJobs());
-                              load();
+                              refreshCandidates(true);
                             } catch (err) {
                               toast.error(err instanceof Error ? err.message : "Failed");
                             }
@@ -479,7 +500,7 @@ export function CandidatesView({ onNavigate, quickCreate }: { onNavigate: (nav: 
                   const res = await apiClient.importCandidatesCsv(file);
                   toast.success(`Imported ${res.imported}, skipped ${res.skippedDuplicates} duplicate(s)`);
                   setImportOpen(false);
-                  load();
+                  refreshCandidates(true);
                 } catch (err) {
                   toast.error(err instanceof Error ? err.message : "Import failed");
                 }
@@ -514,7 +535,7 @@ export function CandidatesView({ onNavigate, quickCreate }: { onNavigate: (nav: 
                         await apiClient.mergeCandidates(g.candidates[0].id, g.candidates[1].id);
                         toast.success(`Merged into ${g.candidates[0].name}`);
                         setDuplicates(await apiClient.listDuplicates());
-                        load();
+                        refreshCandidates(true);
                       }}
                     >
                       <GitMerge className="mr-1.5 h-3.5 w-3.5" /> Merge into {g.candidates[0].name}
@@ -539,8 +560,7 @@ export function CandidateDetailView({
   user: SessionUser;
   onNavigate: (nav: NavState) => void;
 }) {
-  const [cand, setCand] = useState<CandidateDetail | null>(null);
-  const [jobs, setJobs] = useState<Job[]>([]);
+  const queryClient = useQueryClient();
   const [applyJobId, setApplyJobId] = useState("");
   const [transferOpen, setTransferOpen] = useState(false);
   const [selectedAppId, setSelectedAppId] = useState("");
@@ -561,13 +581,42 @@ export function CandidateDetailView({
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleteBusy, setDeleteBusy] = useState(false);
 
-  async function load() {
-    const [c, j] = await Promise.all([apiClient.getCandidate(candidateId), apiClient.listJobs({ status: "Open" })]);
-    setCand(c);
-    setJobs(j);
-  }
-  useEffect(() => { load(); }, [candidateId]);
+  const { data: cand, isLoading: candLoading, isError: candError, error: candErrObj, refetch: refetchCand } = useQuery({
+    queryKey: ["candidate-detail", candidateId],
+    queryFn: () => apiClient.getCandidate(candidateId),
+    staleTime: 60_000,
+    gcTime: 15 * 60_000,
+  });
 
+  const { data: jobs = [] } = useQuery({
+    queryKey: ["jobs", "Open"],
+    queryFn: () => apiClient.listJobs({ status: "Open" }),
+    staleTime: 5 * 60_000,
+    gcTime: 15 * 60_000,
+  });
+
+  function setCand(updater: CandidateDetail | ((prev: CandidateDetail | undefined) => CandidateDetail | undefined)) {
+    queryClient.setQueryData<CandidateDetail>(["candidate-detail", candidateId], (old) =>
+      typeof updater === "function" ? updater(old) : updater
+    );
+  }
+
+  function load() {
+    void queryClient.invalidateQueries({ queryKey: ["candidate-detail", candidateId] });
+    void queryClient.invalidateQueries({ queryKey: ["candidates"] });
+    void queryClient.invalidateQueries({ queryKey: ["dashboard"] });
+  }
+
+  if (candLoading && !cand) return <ProfileSkeleton />;
+  if (candError && !cand) {
+    return (
+      <ErrorState
+        title="Could not load candidate profile"
+        message={candErrObj instanceof Error ? candErrObj.message : "Failed to fetch candidate"}
+        onRetry={() => refetchCand()}
+      />
+    );
+  }
   if (!cand) return <ProfileSkeleton />;
 
   const eligibleApp = cand.applications.find(
@@ -671,6 +720,9 @@ export function CandidateDetailView({
     setDeleteBusy(true);
     try {
       await apiClient.deleteCandidate(cand.id);
+      queryClient.removeQueries({ queryKey: ["candidate-detail", cand.id] });
+      void queryClient.invalidateQueries({ queryKey: ["candidates"] });
+      void queryClient.invalidateQueries({ queryKey: ["dashboard"] });
       toast.success(`Deleted candidate "${cand.name}"`);
       setDeleteOpen(false);
       onNavigate({ view: "candidates" });
