@@ -23,9 +23,12 @@ const SHORTCUT_GROUPS = [
       { keys: ["G", "P"], label: "Recruitment Pipeline (Kanban)" },
       { keys: ["G", "I"], label: "Interview Calendar" },
       { keys: ["G", "F"], label: "Interview Feedback" },
+      { keys: ["G", "T"], label: "Virtual Assessments" },
       { keys: ["G", "O"], label: "Offers" },
       { keys: ["G", "N"], label: "Joining Formalities" },
       { keys: ["G", "R"], label: "Recruitment Reports" },
+      { keys: ["G", "X"], label: "Integrations" },
+      { keys: ["G", "V"], label: "Developer & API" },
       { keys: ["G", "S"], label: "Settings" },
     ],
   },
@@ -34,23 +37,26 @@ const SHORTCUT_GROUPS = [
 export function ShortcutsDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-lg">
-        <DialogHeader>
+      <DialogContent className="max-h-[85dvh] max-w-2xl overflow-y-auto thin-scrollbar">
+        <DialogHeader className="pr-6">
           <DialogTitle className="flex items-center gap-2">
             <Keyboard className="h-5 w-5 text-primary" />
             Keyboard Shortcuts
           </DialogTitle>
-          <DialogDescription>Navigate and work across paypeople recruitment without touching the mouse.</DialogDescription>
+          <DialogDescription>Navigate and work across Paypeople Recruitment without touching the mouse.</DialogDescription>
         </DialogHeader>
-        <div className="space-y-5 py-2">
+        <div className="space-y-4 py-1">
           {SHORTCUT_GROUPS.map((group) => (
             <div key={group.title}>
               <h4 className="mb-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">{group.title}</h4>
-              <div className="divide-y rounded-lg border">
+              <div className="grid gap-1.5 sm:grid-cols-2">
                 {group.items.map((item) => (
-                  <div key={item.label} className="flex items-center justify-between px-3 py-2 text-sm">
-                    <span className="text-foreground/90">{item.label}</span>
-                    <span className="flex items-center gap-1">
+                  <div
+                    key={item.label}
+                    className="flex items-center justify-between gap-2 rounded-lg border bg-card px-3 py-2 text-xs"
+                  >
+                    <span className="truncate text-foreground/90">{item.label}</span>
+                    <span className="flex shrink-0 items-center gap-1">
                       {item.keys.map((k, i) => (
                         <span key={k} className="flex items-center gap-1">
                           {i > 0 && <span className="text-[10px] text-muted-foreground">then</span>}
