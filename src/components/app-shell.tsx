@@ -61,6 +61,7 @@ import {
 } from "@/components/design/skeletons";
 import { apiClient, NotificationItem, SessionUser } from "@/lib/client";
 import { APP_NAME } from "@/lib/constants";
+import { prefetchNavTarget, startGradualPostLoginWarmup } from "@/lib/prefetch";
 import { navToHref, parseHrefToNav, type NavState } from "@/lib/routes";
 import { cn } from "@/lib/utils";
 
@@ -176,6 +177,7 @@ const VIEW_TITLES: Record<NavState["view"], string> = {
 function SidebarContent({
   nav,
   onNavigate,
+  onPrefetch,
   user,
   onLogoutClick,
   collapsed = false,
@@ -183,6 +185,7 @@ function SidebarContent({
 }: {
   nav: NavState;
   onNavigate: (state: NavState) => void;
+  onPrefetch?: (view: NavState["view"]) => void;
   user: SessionUser;
   onLogoutClick: () => void;
   collapsed?: boolean;
@@ -237,6 +240,8 @@ function SidebarContent({
                     <a
                       key={label}
                       href={href}
+                      onMouseEnter={() => onPrefetch?.(target.view)}
+                      onFocus={() => onPrefetch?.(target.view)}
                       onClick={(e) => {
                         if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
                         e.preventDefault();
@@ -359,6 +364,13 @@ export function AppShell({
       if (localStorage.getItem("pp_sidebar_collapsed") === "1") setCollapsed(true);
     } catch {}
   }, []);
+
+  // Gradually warm Pipeline, Candidates, Jobs, Interviews, Offers & Assessments after login
+  useEffect(() => {
+    return startGradualPostLoginWarmup(queryClient, user, nav.view);
+    // Run once per authenticated org/user session mount
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [queryClient, user.id, user.organizationId]);
 
   const toggleCollapse = () => {
     setCollapsed((prev) => {
@@ -490,6 +502,9 @@ export function AppShell({
         <SidebarContent
           nav={nav}
           onNavigate={navigate}
+          onPrefetch={(view) => {
+            void prefetchNavTarget(queryClient, user, view);
+          }}
           user={user}
           collapsed={collapsed}
           onToggleCollapse={toggleCollapse}
@@ -512,7 +527,15 @@ export function AppShell({
             </SheetTrigger>
             <SheetContent side="left" className="w-72 p-0">
               <SheetHeader className="sr-only"><SheetTitle>Navigation</SheetTitle></SheetHeader>
-              <SidebarContent nav={nav} onNavigate={navigate} user={user} onLogoutClick={() => setLogoutOpen(true)} />
+              <SidebarContent
+                nav={nav}
+                onNavigate={navigate}
+                onPrefetch={(view) => {
+                  void prefetchNavTarget(queryClient, user, view);
+                }}
+                user={user}
+                onLogoutClick={() => setLogoutOpen(true)}
+              />
             </SheetContent>
           </Sheet>
 
